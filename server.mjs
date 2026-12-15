@@ -11,8 +11,17 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const ENGINE_SRC = path.join(__dirname, 'engine', 'JdiTracer.java');
 const ENGINE_BUILD = path.join(__dirname, 'engine', 'build');
+let activeEngineBuild = ENGINE_BUILD;
 const PORT = Number(process.env.PORT || 3456);
 const HOST = process.env.HOST || '0.0.0.0';
+
+function resolveJavaBin(tool) {
+  if (process.env.JAVA_HOME) {
+    const candidate = path.join(process.env.JAVA_HOME, 'bin', tool);
+    if (existsSync(candidate)) return candidate;
+  }
+  return tool;
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -63,20 +72,42 @@ function runProcess(cmd, args, opts = {}) {
 }
 
 async function ensureTracerCompiled() {
-  const classFile = path.join(ENGINE_BUILD, 'JdiTracer.class');
-  let needsBuild = !existsSync(classFile);
-  if (!needsBuild) {
+  const prebuiltClass = path.join(ENGINE_BUILD, 'JdiTracer.class');
+  if (existsSync(prebuiltClass)) {
     const srcMtime = statSync(ENGINE_SRC).mtimeMs;
-    const clsMtime = statSync(classFile).mtimeMs;
-    if (srcMtime > clsMtime) needsBuild = true;
+    const clsMtime = statSync(prebuiltClass).mtimeMs;
+    if (clsMtime >= srcMtime) {
+      activeEngineBuild = ENGINE_BUILD;
+      return activeEngineBuild;
+    }
   }
+
+  // Try compiling into ENGINE_BUILD; fall back to /tmp if app dir is read-only
+  let targetDir = ENGINE_BUILD;
+  try {
+    await fs.mkdir(targetDir, { recursive: true });
+    await fs.access(targetDir);
+  } catch {
+    targetDir = path.join(os.tmpdir(), 'philosopher-engine-build');
+    await fs.mkdir(targetDir, { recursive: true });
+  }
+
+  const targetClass = path.join(targetDir, 'JdiTracer.class');
+  const needsBuild = !existsSync(targetClass)
+    || statSync(ENGINE_SRC).mtimeMs > statSync(targetClass).mtimeMs;
+
   if (needsBuild) {
-    await fs.mkdir(ENGINE_BUILD, { recursive: true });
-    const res = await runProcess('javac', ['-d', ENGINE_BUILD, ENGINE_SRC], { timeoutMs: 15000 });
+    const res = await runProcess(
+      resolveJavaBin('javac'),
+      ['-J-Xmx128m', '-J-XX:TieredStopAtLevel=1', '-d', targetDir, ENGINE_SRC],
+      { timeoutMs: 20000 }
+    );
     if (res.code !== 0) {
       throw new Error(`Failed to compile JdiTracer.java:\n${res.stderr}`);
     }
   }
+  activeEngineBuild = targetDir;
+  return activeEngineBuild;
 }
 
 function sanitizeRelPath(name) {
@@ -280,9 +311,9 @@ async function compileUserFiles(workDir, inputFiles, requestedMainClass) {
   }
 
   const compileRes = await runProcess(
-    'javac',
-    ['-g', '-encoding', 'UTF-8', '-d', clsDir, ...javaFilePaths],
-    { cwd: srcDir, timeoutMs: 15000 }
+    resolveJavaBin('javac'),
+    ['-J-Xmx128m', '-J-XX:TieredStopAtLevel=1', '-g', '-encoding', 'UTF-8', '-d', clsDir, ...javaFilePaths],
+    { cwd: srcDir, timeoutMs: 20000 }
   );
 
   if (compileRes.code !== 0) {
@@ -359,13 +390,17 @@ async function handleDebugRequest(req, res) {
     const { clsDir, mainClass, normalizedFiles, diskToTabName } = compiled;
 
     // 3. Run JdiTracer
-    await ensureTracerCompiled();
+    const tracerCp = await ensureTracerCompiled();
     const traceRes = await runProcess(
-      'java',
+      resolveJavaBin('java'),
       [
-        '-Xmx96m',
+        '-Xmx64m',
+        '-XX:+UseSerialGC',
+        '-XX:TieredStopAtLevel=1',
+        '-Xss256k',
+        '-Djava.net.preferIPv4Stack=true',
         '-cp',
-        ENGINE_BUILD,
+        tracerCp,
         'JdiTracer',
         '--cp',
         clsDir,
@@ -378,7 +413,7 @@ async function handleDebugRequest(req, res) {
         '--out',
         traceFile,
       ],
-      { cwd: workDir, timeoutMs: 20000 }
+      { cwd: workDir, timeoutMs: 25000 }
     );
 
     if (!existsSync(traceFile)) {
@@ -457,9 +492,9 @@ async function handleGradeRequest(req, res) {
     for (let i = 0; i < tests.length; i++) {
       const t = tests[i];
       const runRes = await runProcess(
-        'java',
-        ['-cp', clsDir, '-Xmx96m', '-XX:+UseSerialGC', '-Dfile.encoding=UTF-8', mainClass],
-        { cwd: workDir, stdinText: t.stdin || '', timeoutMs: 3000 }
+        resolveJavaBin('java'),
+        ['-cp', clsDir, '-Xmx64m', '-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1', '-Xss256k', '-Dfile.encoding=UTF-8', mainClass],
+        { cwd: workDir, stdinText: t.stdin || '', timeoutMs: 5000 }
       );
 
       const actual = normalizeOutput(runRes.stdout);
@@ -523,9 +558,28 @@ async function serveStatic(req, res) {
 }
 
 const server = http.createServer(async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
   if (req.method === 'GET' && req.url === '/api/health') {
+    const tracerReady = existsSync(path.join(activeEngineBuild, 'JdiTracer.class'));
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, service: 'Philosopher Visual Java Debugger' }));
+    res.end(
+      JSON.stringify({
+        ok: true,
+        service: 'Philosopher Visual Java Debugger',
+        javaBin: resolveJavaBin('java'),
+        javacBin: resolveJavaBin('javac'),
+        tracerReady,
+      })
+    );
     return;
   }
 

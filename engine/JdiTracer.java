@@ -87,7 +87,7 @@ public class JdiTracer {
         LaunchingConnector connector = Bootstrap.virtualMachineManager().defaultConnector();
         Map<String, Connector.Argument> env = connector.defaultArguments();
         env.get("main").setValue(mainClass);
-        env.get("options").setValue("-cp \"" + classpath + "\" -Xmx96m -XX:+UseSerialGC -Dfile.encoding=UTF-8");
+        env.get("options").setValue("-cp \"" + classpath + "\" -Xmx64m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss256k -Djava.net.preferIPv4Stack=true -Dfile.encoding=UTF-8");
         env.get("suspend").setValue("true");
 
         VirtualMachine vm = connector.launch(env);
