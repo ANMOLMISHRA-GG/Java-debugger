@@ -363,6 +363,7 @@ async function handleDebugRequest(req, res) {
     const traceRes = await runProcess(
       'java',
       [
+        '-Xmx96m',
         '-cp',
         ENGINE_BUILD,
         'JdiTracer',
@@ -457,7 +458,7 @@ async function handleGradeRequest(req, res) {
       const t = tests[i];
       const runRes = await runProcess(
         'java',
-        ['-cp', clsDir, '-Xmx128m', '-Dfile.encoding=UTF-8', mainClass],
+        ['-cp', clsDir, '-Xmx96m', '-XX:+UseSerialGC', '-Dfile.encoding=UTF-8', mainClass],
         { cwd: workDir, stdinText: t.stdin || '', timeoutMs: 3000 }
       );
 
