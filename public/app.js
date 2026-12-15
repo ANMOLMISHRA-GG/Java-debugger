@@ -1,0 +1,2241 @@
+import { EXAMPLES } from './examples.js';
+import { LESSONS } from './lessons.js';
+
+const STORAGE_KEY = 'philosopher_completed_lessons_v1';
+
+function loadCompletedLessons() {
+  try {
+    const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
+    return new Set(raw ? JSON.parse(raw) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCompletedLessons(set) {
+  try {
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify([...set]));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+const state = {
+  workspaceMode: 'sandbox', // 'sandbox' | 'lessons'
+  activeLessonId: LESSONS[0]?.id || '',
+  completedLessons: loadCompletedLessons(),
+  lessonCollapsed: false,
+  files: [],
+  activeFile: 'Main.java',
+  theme: 'light',
+  viewMode: 'edit', // 'edit' | 'debug'
+  breakpoints: new Map(), // file -> Set<line>
+  trace: null,
+  stepIdx: 0,
+  lastRenderedStepIdx: -1,
+  inspectedFrameIdx: null,
+  prevRefKeys: new Set(),
+  allocOrigins: { heap: new Map(), string: new Map() },
+  isPlaying: false,
+  playTimer: null,
+  playSpeedMs: 750,
+};
+
+const els = {
+  modeSandbox: document.getElementById('mode-sandbox'),
+  modeLessons: document.getElementById('mode-lessons'),
+  lessonsProgressPill: document.getElementById('lessons-progress-pill'),
+  exampleSelect: document.getElementById('example-select'),
+  lessonSelect: document.getElementById('lesson-select'),
+  guideBtn: document.getElementById('guide-btn'),
+  guideModal: document.getElementById('guide-modal'),
+  guideClose: document.getElementById('guide-close'),
+  themeLight: document.getElementById('theme-light'),
+  themeDark: document.getElementById('theme-dark'),
+  gradeBtn: document.getElementById('grade-btn'),
+  runBtn: document.getElementById('run-btn'),
+  runBtnText: document.getElementById('run-btn-text'),
+
+  lessonPanel: document.getElementById('lesson-panel'),
+  lessonStatusBadge: document.getElementById('lesson-status-badge'),
+  lessonTitle: document.getElementById('lesson-title'),
+  lessonBody: document.getElementById('lesson-body'),
+  lessonConcept: document.getElementById('lesson-concept'),
+  lessonTask: document.getElementById('lesson-task'),
+  lessonHint: document.getElementById('lesson-hint'),
+  gradeResults: document.getElementById('grade-results'),
+  lessonExampleBtn: document.getElementById('lesson-example-btn'),
+  lessonStarterBtn: document.getElementById('lesson-starter-btn'),
+  lessonHintBtn: document.getElementById('lesson-hint-btn'),
+  lessonCollapseBtn: document.getElementById('lesson-collapse-btn'),
+
+  playbackDeck: document.getElementById('playback-deck'),
+  btnFirst: document.getElementById('btn-first'),
+  btnBack: document.getElementById('btn-back'),
+  btnPlay: document.getElementById('btn-play'),
+  btnInto: document.getElementById('btn-into'),
+  btnOver: document.getElementById('btn-over'),
+  btnOut: document.getElementById('btn-out'),
+  btnBp: document.getElementById('btn-bp'),
+  btnLast: document.getElementById('btn-last'),
+  speedBtns: document.querySelectorAll('.speed-btn'),
+  stepSlider: document.getElementById('step-slider'),
+  stepCounter: document.getElementById('step-counter'),
+
+  fileTabs: document.getElementById('file-tabs'),
+  ioToggleBtn: document.getElementById('io-toggle-btn'),
+  ioDrawer: document.getElementById('io-drawer'),
+  addFileBtn: document.getElementById('add-file-btn'),
+  editToggleBtn: document.getElementById('edit-toggle-btn'),
+  errorBanner: document.getElementById('error-banner'),
+  editorContainer: document.getElementById('editor-container'),
+  editorGutter: document.getElementById('editor-gutter'),
+  codeTextarea: document.getElementById('code-textarea'),
+  debugCodeView: document.getElementById('debug-code-view'),
+  stdinTextarea: document.getElementById('stdin-textarea'),
+  maxStepsInput: document.getElementById('max-steps-input'),
+
+  storyBanner: document.getElementById('story-banner'),
+  storyIcon: document.getElementById('story-icon'),
+  storyNext: document.getElementById('story-next'),
+  storyActions: document.getElementById('story-actions'),
+  returnPillSlot: document.getElementById('return-pill-slot'),
+
+  memoryStage: document.getElementById('memory-stage'),
+  memoryColumns: document.getElementById('memory-columns'),
+  rightMemoryCol: document.getElementById('right-memory-col'),
+  arrowLayer: document.getElementById('arrow-layer'),
+  stackDepthBadge: document.getElementById('stack-depth-badge'),
+  stackContainer: document.getElementById('stack-container'),
+  metaspaceSection: document.getElementById('metaspace-section'),
+  metaspaceCountBadge: document.getElementById('metaspace-count-badge'),
+  metaspaceContainer: document.getElementById('metaspace-container'),
+  heapSection: document.getElementById('heap-section'),
+  heapCountBadge: document.getElementById('heap-count-badge'),
+  heapContainer: document.getElementById('heap-container'),
+  bsearchSection: document.getElementById('bsearch-section'),
+  bsearchTargetBadge: document.getElementById('bsearch-target-badge'),
+  bsearchContainer: document.getElementById('bsearch-container'),
+  stringPoolSection: document.getElementById('string-pool-section'),
+  stringCountBadge: document.getElementById('string-count-badge'),
+  stringPoolContainer: document.getElementById('string-pool-container'),
+
+  consoleOutput: document.getElementById('console-output'),
+  consoleStatus: document.getElementById('console-status'),
+  copyOutputBtn: document.getElementById('copy-output-btn'),
+};
+
+function init() {
+  populateExamples();
+  populateLessons();
+  updateLessonsProgressUI();
+  loadExample(EXAMPLES[0].id);
+  bindEvents();
+}
+
+function populateExamples() {
+  els.exampleSelect.innerHTML = '';
+  for (const ex of EXAMPLES) {
+    const opt = document.createElement('option');
+    opt.value = ex.id;
+    opt.textContent = ex.title;
+    els.exampleSelect.appendChild(opt);
+  }
+}
+
+function populateLessons() {
+  els.lessonSelect.innerHTML = '';
+  for (const l of LESSONS) {
+    const opt = document.createElement('option');
+    opt.value = l.id;
+    const done = state.completedLessons.has(l.id) ? '✓ ' : '';
+    opt.textContent = `${done}Lesson ${l.number}: ${l.title}`;
+    els.lessonSelect.appendChild(opt);
+  }
+  els.lessonSelect.value = state.activeLessonId;
+}
+
+function updateLessonsProgressUI() {
+  els.lessonsProgressPill.textContent = `${state.completedLessons.size}/${LESSONS.length}`;
+  populateLessons();
+}
+
+function setWorkspaceMode(mode) {
+  state.workspaceMode = mode;
+  const isLessons = mode === 'lessons';
+  els.modeSandbox.classList.toggle('active', !isLessons);
+  els.modeLessons.classList.toggle('active', isLessons);
+  els.exampleSelect.classList.toggle('hidden', isLessons);
+  els.lessonSelect.classList.toggle('hidden', !isLessons);
+  els.gradeBtn.classList.toggle('hidden', !isLessons);
+  els.lessonPanel.classList.toggle('hidden', !isLessons);
+
+  if (isLessons) {
+    loadLesson(state.activeLessonId);
+  } else {
+    loadExample(els.exampleSelect.value || EXAMPLES[0].id);
+  }
+}
+
+function loadLesson(id, useDemo = false) {
+  const lesson = LESSONS.find((l) => l.id === id) || LESSONS[0];
+  state.activeLessonId = lesson.id;
+  els.lessonSelect.value = lesson.id;
+
+  stopPlayback();
+  const srcFiles = useDemo ? lesson.exampleFiles : lesson.starterFiles;
+  state.files = srcFiles.map((f) => ({ name: f.name, content: f.content }));
+  state.activeFile = state.files[0].name;
+  state.breakpoints.clear();
+  state.trace = null;
+  state.stepIdx = 0;
+  state.lastRenderedStepIdx = -1;
+  state.inspectedFrameIdx = null;
+  state.allocOrigins = { heap: new Map(), string: new Map() };
+
+  const stdinVal = useDemo ? '' : (lesson.defaultStdin || '');
+  els.stdinTextarea.value = stdinVal;
+  const hasStdin = Boolean(stdinVal.trim());
+  els.ioDrawer.classList.toggle('hidden', !hasStdin);
+  els.ioToggleBtn.classList.toggle('active', hasStdin);
+
+  // Render Lesson Card
+  const isDone = state.completedLessons.has(lesson.id);
+  els.lessonStatusBadge.textContent = isDone ? '✓ Completed' : (useDemo ? 'Concept Demo' : 'Exercise');
+  els.lessonStatusBadge.className = `lesson-status${isDone ? ' done' : ''}`;
+  els.lessonTitle.textContent = `Lesson ${lesson.number}: ${lesson.title}`;
+  els.lessonConcept.innerHTML = lesson.conceptHtml;
+  els.lessonTask.innerHTML = `<strong>Challenge:</strong> ${lesson.taskPrompt}`;
+  els.lessonHint.textContent = `Hint: ${lesson.hint}`;
+  els.lessonHint.classList.add('hidden');
+  els.lessonHintBtn.classList.remove('active');
+  els.gradeResults.classList.add('hidden');
+  els.gradeResults.innerHTML = '';
+
+  els.errorBanner.classList.add('hidden');
+  updateBreakpointBtnVisibility();
+  switchToEditMode();
+  renderFileTabs();
+  syncEditorFromState();
+  resetVisualStage(lesson.summary);
+}
+
+function loadExample(id) {
+  const ex = EXAMPLES.find((e) => e.id === id) || EXAMPLES[0];
+  stopPlayback();
+  state.files = ex.files.map((f) => ({ name: f.name, content: f.content }));
+  state.activeFile = state.files[0].name;
+  state.breakpoints.clear();
+  state.trace = null;
+  state.stepIdx = 0;
+  state.lastRenderedStepIdx = -1;
+  state.inspectedFrameIdx = null;
+  state.allocOrigins = { heap: new Map(), string: new Map() };
+  els.stdinTextarea.value = ex.stdin || '';
+
+  // Auto-open Input drawer only if the example actually uses stdin
+  const hasStdin = Boolean(ex.stdin && ex.stdin.trim());
+  els.ioDrawer.classList.toggle('hidden', !hasStdin);
+  els.ioToggleBtn.classList.toggle('active', hasStdin);
+
+  els.errorBanner.classList.add('hidden');
+  updateBreakpointBtnVisibility();
+  switchToEditMode();
+  renderFileTabs();
+  syncEditorFromState();
+  resetVisualStage(ex.description);
+}
+
+function resetVisualStage(subtitle) {
+  els.playbackDeck.classList.add('hidden');
+  els.storyBanner.className = 'story-banner idle';
+  els.storyIcon.textContent = 'READY';
+  els.storyNext.innerHTML = subtitle
+    ? `${escapeHtml(subtitle)} Click <strong>Debug</strong> to watch each step.`
+    : 'Pick an example or write Java code, then click <strong>Debug</strong>.';
+  els.storyActions.innerHTML = '<span class="action-chip is-idle">Step-by-step memory actions will animate here</span>';
+  els.returnPillSlot.innerHTML = '';
+  els.stackDepthBadge.textContent = '0';
+  els.stackContainer.innerHTML = '<div class="empty-hint">Methods and variables appear here while debugging.</div>';
+  els.metaspaceSection.classList.add('hidden');
+  els.bsearchSection.classList.add('hidden');
+  els.heapSection.classList.add('hidden');
+  els.stringPoolSection.classList.add('hidden');
+  els.rightMemoryCol.classList.add('hidden');
+  els.memoryColumns.classList.add('single-col');
+  els.metaspaceContainer.innerHTML = '';
+  els.bsearchContainer.innerHTML = '';
+  els.heapContainer.innerHTML = '';
+  els.stringPoolContainer.innerHTML = '';
+  els.arrowLayer.querySelectorAll('path').forEach((p) => p.remove());
+  state.prevRefKeys = new Set();
+  els.consoleStatus.textContent = 'What your program prints appears here';
+  els.copyOutputBtn.classList.add('hidden');
+  els.consoleOutput.innerHTML = '<span class="console-placeholder">Console output will appear here step by step...</span>';
+}
+
+function bindEvents() {
+  els.modeSandbox.addEventListener('click', () => setWorkspaceMode('sandbox'));
+  els.modeLessons.addEventListener('click', () => setWorkspaceMode('lessons'));
+  els.exampleSelect.addEventListener('change', (e) => loadExample(e.target.value));
+  els.lessonSelect.addEventListener('change', (e) => loadLesson(e.target.value));
+  els.gradeBtn.addEventListener('click', gradeCurrentLesson);
+
+  els.lessonExampleBtn.addEventListener('click', () => {
+    loadLesson(state.activeLessonId, true);
+    runDebugger();
+  });
+  els.lessonStarterBtn.addEventListener('click', () => loadLesson(state.activeLessonId, false));
+  els.lessonHintBtn.addEventListener('click', () => {
+    const willShow = els.lessonHint.classList.contains('hidden');
+    els.lessonHint.classList.toggle('hidden', !willShow);
+    els.lessonHintBtn.classList.toggle('active', willShow);
+  });
+  els.lessonCollapseBtn.addEventListener('click', () => {
+    state.lessonCollapsed = !state.lessonCollapsed;
+    els.lessonBody.classList.toggle('hidden', state.lessonCollapsed);
+    els.lessonCollapseBtn.textContent = state.lessonCollapsed ? 'Show' : 'Hide';
+  });
+
+  els.guideBtn.addEventListener('click', () => els.guideModal.classList.remove('hidden'));
+  els.guideClose.addEventListener('click', () => els.guideModal.classList.add('hidden'));
+  els.guideModal.addEventListener('click', (e) => {
+    if (e.target === els.guideModal) els.guideModal.classList.add('hidden');
+  });
+  els.themeLight.addEventListener('click', () => setTheme('light'));
+  els.themeDark.addEventListener('click', () => setTheme('dark'));
+  els.runBtn.addEventListener('click', runDebugger);
+
+  els.copyOutputBtn.addEventListener('click', async () => {
+    const text = els.consoleOutput.textContent || '';
+    if (!text) return;
+    try {
+      await navigator.clipboard?.writeText(text);
+      const prev = els.copyOutputBtn.textContent;
+      els.copyOutputBtn.textContent = 'Copied';
+      setTimeout(() => { els.copyOutputBtn.textContent = prev; }, 1100);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  });
+
+  els.ioToggleBtn.addEventListener('click', () => {
+    const willShow = els.ioDrawer.classList.contains('hidden');
+    els.ioDrawer.classList.toggle('hidden', !willShow);
+    els.ioToggleBtn.classList.toggle('active', willShow);
+  });
+
+  els.addFileBtn.addEventListener('click', addNewFile);
+  els.editToggleBtn.addEventListener('click', () => {
+    stopPlayback();
+    switchToEditMode();
+  });
+
+  els.codeTextarea.addEventListener('input', () => {
+    const f = getFile(state.activeFile);
+    if (f) f.content = els.codeTextarea.value;
+    updateEditorGutter();
+  });
+
+  els.codeTextarea.addEventListener('scroll', () => {
+    els.editorGutter.scrollTop = els.codeTextarea.scrollTop;
+  });
+
+  els.codeTextarea.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const start = els.codeTextarea.selectionStart;
+      const end = els.codeTextarea.selectionEnd;
+      const val = els.codeTextarea.value;
+      els.codeTextarea.value = val.slice(0, start) + '    ' + val.slice(end);
+      els.codeTextarea.selectionStart = els.codeTextarea.selectionEnd = start + 4;
+      const f = getFile(state.activeFile);
+      if (f) f.content = els.codeTextarea.value;
+      updateEditorGutter();
+    }
+  });
+
+  els.btnFirst.addEventListener('click', () => { stopPlayback(); goToStep(0); });
+  els.btnBack.addEventListener('click', () => { stopPlayback(); goToStep(state.stepIdx - 1); });
+  els.btnInto.addEventListener('click', () => { stopPlayback(); goToStep(state.stepIdx + 1); });
+  els.btnOver.addEventListener('click', () => { stopPlayback(); stepOver(); });
+  els.btnOut.addEventListener('click', () => { stopPlayback(); stepOut(); });
+  els.btnBp.addEventListener('click', () => { stopPlayback(); jumpToNextBreakpoint(); });
+  els.btnLast.addEventListener('click', () => {
+    stopPlayback();
+    if (state.trace) goToStep(state.trace.steps.length - 1);
+  });
+  els.btnPlay.addEventListener('click', togglePlay);
+
+  els.stepSlider.addEventListener('input', (e) => {
+    stopPlayback();
+    goToStep(Number(e.target.value));
+  });
+
+  els.speedBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      els.speedBtns.forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.playSpeedMs = Number(btn.dataset.speed);
+      if (state.isPlaying) {
+        stopPlayback();
+        startPlayback();
+      }
+    });
+  });
+
+  els.memoryStage.addEventListener('scroll', () => requestAnimationFrame(drawReferenceArrows));
+  window.addEventListener('resize', () => requestAnimationFrame(drawReferenceArrows));
+
+  window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      runDebugger();
+      return;
+    }
+    if (e.key === 'Escape' && !els.guideModal.classList.contains('hidden')) {
+      els.guideModal.classList.add('hidden');
+      return;
+    }
+    const tag = document.activeElement?.tagName;
+    if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT') return;
+    if (!state.trace || state.viewMode !== 'debug') return;
+
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      stopPlayback();
+      goToStep(state.stepIdx + 1);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      stopPlayback();
+      goToStep(state.stepIdx - 1);
+    } else if (e.key === ' ') {
+      e.preventDefault();
+      togglePlay();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      stopPlayback();
+      goToStep(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      stopPlayback();
+      goToStep(state.trace.steps.length - 1);
+    }
+  });
+}
+
+function setTheme(theme) {
+  state.theme = theme;
+  document.documentElement.setAttribute('data-theme', theme);
+  els.themeLight.classList.toggle('active', theme === 'light');
+  els.themeDark.classList.toggle('active', theme === 'dark');
+}
+
+function getFile(name) {
+  return state.files.find((f) => f.name === name);
+}
+
+function renderFileTabs() {
+  els.fileTabs.innerHTML = '';
+  for (const f of state.files) {
+    const tab = document.createElement('button');
+    tab.className = `file-tab${f.name === state.activeFile ? ' active' : ''}`;
+    tab.type = 'button';
+    tab.title = 'Click to switch • Double-click to rename';
+
+    const label = document.createElement('span');
+    label.textContent = f.name;
+    tab.appendChild(label);
+
+    if (state.files.length > 1) {
+      const close = document.createElement('span');
+      close.className = 'file-tab-close';
+      close.textContent = '×';
+      close.title = `Remove ${f.name}`;
+      close.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        state.files = state.files.filter((x) => x.name !== f.name);
+        if (state.activeFile === f.name) {
+          state.activeFile = state.files[0].name;
+        }
+        renderFileTabs();
+        if (state.viewMode === 'edit') syncEditorFromState();
+        else renderDebugCodeView();
+      });
+      tab.appendChild(close);
+    }
+
+    tab.addEventListener('dblclick', (ev) => {
+      ev.stopPropagation();
+      const raw = window.prompt('Rename Java file:', f.name);
+      if (!raw) return;
+      let clean = raw.trim().replace(/[^A-Za-z0-9_./]/g, '');
+      if (!clean) return;
+      if (!clean.endsWith('.java')) clean += '.java';
+      if (clean !== f.name && !getFile(clean)) {
+        const oldName = f.name;
+        f.name = clean;
+        if (state.activeFile === oldName) state.activeFile = clean;
+        renderFileTabs();
+      }
+    });
+
+    tab.addEventListener('click', () => {
+      state.activeFile = f.name;
+      renderFileTabs();
+      if (state.viewMode === 'edit') syncEditorFromState();
+      else renderDebugCodeView();
+    });
+
+    els.fileTabs.appendChild(tab);
+  }
+}
+
+function addNewFile() {
+  const raw = window.prompt('New Java class name (e.g. Robot.java):', 'Helper.java');
+  if (!raw) return;
+  let clean = raw.trim().replace(/[^A-Za-z0-9_./]/g, '');
+  if (!clean) return;
+  if (!clean.endsWith('.java')) clean += '.java';
+  if (getFile(clean)) {
+    state.activeFile = clean;
+    renderFileTabs();
+    syncEditorFromState();
+    return;
+  }
+  const className = clean.replace(/\.java$/, '').split('/').pop();
+  state.files.push({
+    name: clean,
+    content: `public class ${className} {\n    \n}\n`,
+  });
+  state.activeFile = clean;
+  switchToEditMode();
+  renderFileTabs();
+  syncEditorFromState();
+}
+
+function syncEditorFromState() {
+  const f = getFile(state.activeFile);
+  els.codeTextarea.value = f ? f.content : '';
+  updateEditorGutter();
+}
+
+function updateEditorGutter() {
+  const lines = (els.codeTextarea.value || '').split('\n').length;
+  let text = '';
+  for (let i = 1; i <= lines; i++) {
+    text += i + (i < lines ? '\n' : '');
+  }
+  els.editorGutter.textContent = text;
+}
+
+function switchToEditMode() {
+  state.viewMode = 'edit';
+  els.editorContainer.classList.remove('hidden');
+  els.debugCodeView.classList.add('hidden');
+  els.editToggleBtn.classList.add('hidden');
+  syncEditorFromState();
+}
+
+function switchToDebugMode() {
+  state.viewMode = 'debug';
+  els.editorContainer.classList.add('hidden');
+  els.debugCodeView.classList.remove('hidden');
+  els.editToggleBtn.classList.remove('hidden');
+  els.playbackDeck.classList.remove('hidden');
+}
+
+async function gradeCurrentLesson() {
+  stopPlayback();
+  els.errorBanner.classList.add('hidden');
+  els.gradeBtn.classList.add('loading');
+  els.gradeBtn.textContent = 'Checking...';
+
+  try {
+    const resp = await fetch('/api/grade', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        lessonId: state.activeLessonId,
+        files: state.files,
+      }),
+    });
+    const data = await resp.json();
+
+    if (!data.ok) {
+      showErrorBanner(data);
+      els.gradeResults.classList.add('hidden');
+      return;
+    }
+
+    if (data.passedAll) {
+      state.completedLessons.add(state.activeLessonId);
+      saveCompletedLessons(state.completedLessons);
+      updateLessonsProgressUI();
+      els.lessonStatusBadge.textContent = '✓ Completed';
+      els.lessonStatusBadge.className = 'lesson-status done';
+    }
+
+    renderGradeResults(data);
+  } catch (err) {
+    showErrorBanner({
+      errors: [{ file: state.activeFile, line: 1, kidHint: 'Could not reach the auto-grader.', message: err.message }],
+    });
+  } finally {
+    els.gradeBtn.classList.remove('loading');
+    els.gradeBtn.textContent = '✓ Check';
+  }
+}
+
+function renderGradeResults(data) {
+  els.gradeResults.innerHTML = '';
+
+  const summary = document.createElement('div');
+  summary.className = `grade-summary ${data.passedAll ? 'pass' : 'fail'}`;
+  summary.textContent = data.passedAll
+    ? `All ${data.totalCount} tests passed! Lesson completed.`
+    : `Passed ${data.passedCount} / ${data.totalCount} tests. Check the feedback below or click Debug Test.`;
+  els.gradeResults.appendChild(summary);
+
+  for (const r of data.results || []) {
+    const row = document.createElement('div');
+    row.className = 'grade-test-row';
+
+    const meta = document.createElement('div');
+    meta.className = 'grade-test-meta';
+    const title = document.createElement('strong');
+    title.textContent = `${r.passed ? '✓' : '✗'} ${r.label}`;
+    meta.appendChild(title);
+
+    if (!r.passed) {
+      const diff = document.createElement('div');
+      diff.className = 'grade-test-diff';
+      if (r.timedOut) {
+        diff.textContent = 'Timed out (possible infinite loop)';
+      } else if (r.stderr) {
+        diff.textContent = `Error: ${r.stderr.split('\n')[0]}`;
+      } else if (r.hidden) {
+        diff.textContent = `Your output: "${r.actual}" (hidden test case did not match)`;
+      } else {
+        diff.textContent = `Expected "${r.expected}" • Got "${r.actual}"`;
+      }
+      meta.appendChild(diff);
+    }
+    row.appendChild(meta);
+
+    if (!r.passed && r.stdin !== null) {
+      const dbgBtn = document.createElement('button');
+      dbgBtn.className = 'mini-btn';
+      dbgBtn.textContent = 'Debug Test';
+      dbgBtn.title = 'Load this test input into Philosopher and animate why it failed';
+      dbgBtn.addEventListener('click', () => {
+        els.stdinTextarea.value = r.stdin || '';
+        const hasStdin = Boolean(r.stdin && r.stdin.trim());
+        els.ioDrawer.classList.toggle('hidden', !hasStdin);
+        els.ioToggleBtn.classList.toggle('active', hasStdin);
+        runDebugger();
+      });
+      row.appendChild(dbgBtn);
+    }
+
+    els.gradeResults.appendChild(row);
+  }
+
+  // Ensure lesson body is expanded so student sees test feedback
+  state.lessonCollapsed = false;
+  els.lessonBody.classList.remove('hidden');
+  els.lessonCollapseBtn.textContent = 'Hide';
+  els.gradeResults.classList.remove('hidden');
+}
+
+async function runDebugger() {
+  stopPlayback();
+  els.errorBanner.classList.add('hidden');
+  els.runBtn.classList.add('loading');
+  els.runBtnText.textContent = 'Tracing...';
+
+  try {
+    const resp = await fetch('/api/debug', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        files: state.files,
+        stdin: els.stdinTextarea.value,
+        maxSteps: Number(els.maxStepsInput.value || 1500),
+      }),
+    });
+    const data = await resp.json();
+
+    if (!data.ok) {
+      showErrorBanner(data);
+      return;
+    }
+
+    if (!data.steps || data.steps.length === 0) {
+      showErrorBanner({
+        errors: [
+          {
+            file: state.activeFile,
+            line: 1,
+            kidHint: 'No executable lines ran inside main(). Add statements inside main() to step through.',
+            message: '0 steps recorded.',
+          },
+        ],
+      });
+      return;
+    }
+
+    state.trace = data;
+    state.allocOrigins = buildAllocationOrigins(data);
+    state.stepIdx = 0;
+    state.lastRenderedStepIdx = -1;
+    switchToDebugMode();
+    setupTimeline();
+    renderStep();
+  } catch (err) {
+    showErrorBanner({
+      errors: [
+        {
+          file: state.activeFile,
+          line: 1,
+          kidHint: 'Could not reach the Java Debugger server.',
+          message: err.message,
+        },
+      ],
+    });
+  } finally {
+    els.runBtn.classList.remove('loading');
+    els.runBtnText.textContent = '▶ Debug';
+  }
+}
+
+function showErrorBanner(data) {
+  const errs = data.errors && data.errors.length > 0
+    ? data.errors
+    : [{ file: '', line: 0, kidHint: data.error || 'Compilation or runtime error.', message: data.rawCompilerOutput || '' }];
+
+  els.errorBanner.innerHTML = '';
+  for (const e of errs) {
+    const item = document.createElement('div');
+    item.className = 'error-item';
+    item.title = e.file ? `Click to jump to ${e.file}:${e.line}` : '';
+    item.innerHTML = `
+      <div class="error-kid-hint">${e.file ? `[${escapeHtml(e.file)}:${e.line}] ` : ''}${escapeHtml(e.kidHint || '')}</div>
+      <div class="error-raw">${escapeHtml(e.message || '')}${e.detail ? '\n' + escapeHtml(e.detail) : ''}</div>
+    `;
+    if (e.file && e.line > 0) {
+      item.addEventListener('click', () => jumpToEditorLine(e.file, e.line));
+    }
+    els.errorBanner.appendChild(item);
+  }
+  els.errorBanner.classList.remove('hidden');
+}
+
+function jumpToEditorLine(fileName, lineNum) {
+  const matched = findMatchingFile(fileName, fileName);
+  if (matched) {
+    state.activeFile = matched;
+    renderFileTabs();
+  }
+  switchToEditMode();
+  const lines = (els.codeTextarea.value || '').split('\n');
+  let offset = 0;
+  for (let i = 0; i < Math.min(lineNum - 1, lines.length); i++) {
+    offset += lines[i].length + 1;
+  }
+  const lineLen = lines[lineNum - 1]?.length || 0;
+  els.codeTextarea.focus();
+  els.codeTextarea.setSelectionRange(offset, offset + lineLen);
+}
+
+function setupTimeline() {
+  const total = state.trace.steps.length;
+  els.stepSlider.min = 0;
+  els.stepSlider.max = Math.max(0, total - 1);
+  els.stepSlider.value = 0;
+}
+
+function hasAnyBreakpoint() {
+  for (const set of state.breakpoints.values()) {
+    if (set.size > 0) return true;
+  }
+  return false;
+}
+
+function updateBreakpointBtnVisibility() {
+  els.btnBp.classList.toggle('hidden', !hasAnyBreakpoint());
+}
+
+function isBreakpointAt(file, line) {
+  if (!file || line <= 0) return false;
+  const set = state.breakpoints.get(file);
+  return set ? set.has(line) : false;
+}
+
+function toggleBreakpoint(file, line) {
+  if (!state.breakpoints.has(file)) {
+    state.breakpoints.set(file, new Set());
+  }
+  const set = state.breakpoints.get(file);
+  if (set.has(line)) set.delete(line);
+  else set.add(line);
+  updateBreakpointBtnVisibility();
+  renderDebugCodeView();
+}
+
+function goToStep(idx) {
+  if (!state.trace) return;
+  const max = state.trace.steps.length - 1;
+  state.stepIdx = Math.max(0, Math.min(max, idx));
+  renderStep();
+}
+
+function stepOver() {
+  if (!state.trace) return;
+  const steps = state.trace.steps;
+  const currDepth = steps[state.stepIdx].depth;
+  for (let i = state.stepIdx + 1; i < steps.length; i++) {
+    if (steps[i].depth <= currDepth) {
+      goToStep(i);
+      return;
+    }
+  }
+  goToStep(steps.length - 1);
+}
+
+function stepOut() {
+  if (!state.trace) return;
+  const steps = state.trace.steps;
+  const currDepth = steps[state.stepIdx].depth;
+  for (let i = state.stepIdx + 1; i < steps.length; i++) {
+    if (steps[i].depth < currDepth) {
+      goToStep(i);
+      return;
+    }
+  }
+  goToStep(steps.length - 1);
+}
+
+function jumpToNextBreakpoint() {
+  if (!state.trace) return;
+  const steps = state.trace.steps;
+  for (let i = state.stepIdx + 1; i < steps.length; i++) {
+    const s = steps[i];
+    if (s.kind === 'exception' || isBreakpointAt(s.file, s.line) || isBreakpointAt(s.sourcePath, s.line)) {
+      goToStep(i);
+      return;
+    }
+  }
+  goToStep(steps.length - 1);
+}
+
+function togglePlay() {
+  if (state.isPlaying) stopPlayback();
+  else startPlayback();
+}
+
+function startPlayback() {
+  if (!state.trace) return;
+  if (state.stepIdx >= state.trace.steps.length - 1) {
+    state.stepIdx = 0;
+  }
+  state.isPlaying = true;
+  els.btnPlay.textContent = '⏸ Pause';
+  els.btnPlay.classList.add('playing');
+
+  const tick = () => {
+    if (!state.isPlaying) return;
+    if (state.stepIdx >= state.trace.steps.length - 1) {
+      stopPlayback();
+      return;
+    }
+    state.stepIdx++;
+    renderStep();
+
+    const s = state.trace.steps[state.stepIdx];
+    if (isBreakpointAt(s.file, s.line) || s.kind === 'exception') {
+      stopPlayback();
+      return;
+    }
+    state.playTimer = setTimeout(tick, state.playSpeedMs);
+  };
+  state.playTimer = setTimeout(tick, state.playSpeedMs);
+}
+
+function stopPlayback() {
+  state.isPlaying = false;
+  if (state.playTimer) {
+    clearTimeout(state.playTimer);
+    state.playTimer = null;
+  }
+  els.btnPlay.textContent = '▶ Play';
+  els.btnPlay.classList.remove('playing');
+}
+
+function renderStep() {
+  const steps = state.trace.steps;
+  const step = steps[state.stepIdx];
+  const prevStep = state.stepIdx > 0 ? steps[state.stepIdx - 1] : null;
+  const steppingForward = state.lastRenderedStepIdx === state.stepIdx - 1;
+  state.inspectedFrameIdx = null;
+
+  const matchedFile = findMatchingFile(step.file, step.sourcePath);
+  if (matchedFile && matchedFile !== state.activeFile) {
+    state.activeFile = matchedFile;
+    renderFileTabs();
+  }
+
+  els.stepSlider.value = state.stepIdx;
+  els.stepCounter.textContent = `${state.stepIdx + 1} / ${steps.length}`;
+  els.btnFirst.disabled = state.stepIdx === 0;
+  els.btnBack.disabled = state.stepIdx === 0;
+  els.btnInto.disabled = state.stepIdx >= steps.length - 1;
+  els.btnOver.disabled = state.stepIdx >= steps.length - 1;
+  els.btnOut.disabled = state.stepIdx >= steps.length - 1;
+  els.btnLast.disabled = state.stepIdx >= steps.length - 1;
+
+  renderDebugCodeView(step);
+  renderStoryBanner(prevStep, step);
+  renderStackFrames(prevStep, step, steppingForward);
+  const showMetaspace = renderMetaspace(prevStep, step);
+  const bsearchArrId = renderBinarySearch(prevStep, step);
+  const showBsearch = bsearchArrId !== null;
+  const showHeap = renderHeapObjects(prevStep, step, bsearchArrId);
+  const showStrings = renderStringPool(prevStep, step);
+
+  els.metaspaceSection.classList.toggle('hidden', !showMetaspace);
+  els.bsearchSection.classList.toggle('hidden', !showBsearch);
+  els.heapSection.classList.toggle('hidden', !showHeap);
+  els.stringPoolSection.classList.toggle('hidden', !showStrings);
+
+  const hasRightCol = showBsearch || showHeap || showStrings;
+  els.rightMemoryCol.classList.toggle('hidden', !hasRightCol);
+  els.memoryColumns.classList.toggle('single-col', !hasRightCol);
+
+  renderConsoleOutput();
+
+  state.lastRenderedStepIdx = state.stepIdx;
+
+  // Draw arrows immediately (animating newly added pointers) and re-sync coordinates after gentleEnter settles
+  requestAnimationFrame(() => drawReferenceArrows(true));
+  setTimeout(() => requestAnimationFrame(() => drawReferenceArrows(false)), 270);
+}
+
+function findMatchingFile(fileName, sourcePath) {
+  if (!fileName && !sourcePath) return null;
+  const map = state.trace?.fileMap || {};
+  const mappedName = map[sourcePath] || map[fileName];
+  if (mappedName && getFile(mappedName)) return mappedName;
+  const exact = state.files.find((f) => f.name === sourcePath || f.name === fileName);
+  if (exact) return exact.name;
+  const byBase = state.files.find((f) => f.name.endsWith('/' + fileName) || f.name === fileName);
+  return byBase ? byBase.name : null;
+}
+
+function jumpToLineExecution(fileName, lineNum) {
+  if (!state.trace?.steps?.length) return;
+  const steps = state.trace.steps;
+  const matches = (s) => s.line === lineNum && findMatchingFile(s.file, s.sourcePath) === fileName;
+  // Prefer next occurrence after current step, else wrap around from step 0
+  for (let i = state.stepIdx + 1; i < steps.length; i++) {
+    if (matches(steps[i])) {
+      stopPlayback();
+      goToStep(i);
+      return;
+    }
+  }
+  for (let i = 0; i <= state.stepIdx; i++) {
+    if (matches(steps[i])) {
+      stopPlayback();
+      goToStep(i);
+      return;
+    }
+  }
+}
+
+function renderDebugCodeView(step = state.trace?.steps[state.stepIdx]) {
+  const f = getFile(state.activeFile);
+  if (!f) return;
+  const lines = f.content.split('\n');
+  const activeFileMatch = step && findMatchingFile(step.file, step.sourcePath) === state.activeFile;
+  const activeLine = activeFileMatch ? step.line : -1;
+
+  const inspectedFrame = state.inspectedFrameIdx !== null ? step?.frames?.[state.inspectedFrameIdx] : null;
+  const inspectedMatch = inspectedFrame && findMatchingFile(inspectedFrame.file, inspectedFrame.file) === state.activeFile;
+  const waitingLine = inspectedMatch && state.inspectedFrameIdx !== (step?.frames?.length - 1) ? inspectedFrame.line : -1;
+
+  const frag = document.createDocumentFragment();
+  lines.forEach((rawLine, i) => {
+    const lineNum = i + 1;
+    const isActive = lineNum === activeLine;
+    const isWaiting = lineNum === waitingLine;
+    const hasBp = isBreakpointAt(state.activeFile, lineNum);
+
+    const row = document.createElement('div');
+    row.className = 'code-line'
+      + (isActive ? ' active-line' : '')
+      + (isWaiting ? ' waiting-line' : '')
+      + (isActive && step?.kind === 'exception' ? ' exception-line' : '')
+      + (hasBp ? ' has-bp' : '');
+
+    const gutter = document.createElement('div');
+    gutter.className = 'line-gutter';
+    gutter.title = 'Toggle breakpoint';
+    gutter.addEventListener('click', () => toggleBreakpoint(state.activeFile, lineNum));
+
+    const dot = document.createElement('span');
+    dot.className = 'bp-dot';
+    gutter.appendChild(dot);
+
+    if (isActive) {
+      const ptr = document.createElement('span');
+      ptr.className = 'exec-pointer';
+      ptr.textContent = step.kind === 'exception' ? '!' : '▶';
+      gutter.appendChild(ptr);
+    } else if (isWaiting) {
+      const ptr = document.createElement('span');
+      ptr.className = 'exec-pointer';
+      ptr.textContent = '⏸';
+      gutter.appendChild(ptr);
+    }
+
+    const numSpan = document.createElement('span');
+    numSpan.textContent = String(lineNum);
+    gutter.appendChild(numSpan);
+
+    const textSpan = document.createElement('span');
+    textSpan.className = 'line-text';
+    textSpan.innerHTML = highlightJavaLine(rawLine) || ' ';
+    textSpan.title = 'Click to jump to when this line runs';
+    textSpan.addEventListener('click', () => jumpToLineExecution(state.activeFile, lineNum));
+
+    row.appendChild(gutter);
+    row.appendChild(textSpan);
+    frag.appendChild(row);
+  });
+
+  els.debugCodeView.innerHTML = '';
+  els.debugCodeView.appendChild(frag);
+
+  const focusEl = els.debugCodeView.querySelector('.waiting-line') || els.debugCodeView.querySelector('.active-line');
+  if (focusEl) {
+    focusEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+}
+
+const JAVA_KEYWORDS = new Set([
+  'abstract', 'assert', 'break', 'case', 'catch', 'class', 'const', 'continue',
+  'default', 'do', 'else', 'enum', 'extends', 'final', 'finally', 'for', 'goto',
+  'if', 'implements', 'import', 'instanceof', 'interface', 'native', 'new',
+  'package', 'private', 'protected', 'public', 'record', 'return', 'static',
+  'strictfp', 'super', 'switch', 'synchronized', 'this', 'throw', 'throws',
+  'transient', 'try', 'void', 'volatile', 'while', 'var', 'yield', 'true', 'false', 'null'
+]);
+
+const JAVA_TYPES = new Set([
+  'boolean', 'byte', 'char', 'double', 'float', 'int', 'long', 'short',
+  'String', 'Integer', 'Double', 'Boolean', 'List', 'ArrayList', 'LinkedList',
+  'Map', 'HashMap', 'TreeMap', 'Set', 'HashSet', 'TreeSet', 'ArrayDeque',
+  'PriorityQueue', 'Scanner', 'System', 'Math', 'Object', 'IO'
+]);
+
+function highlightJavaLine(line) {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === '/' && line[i + 1] === '/') {
+      out += `<span class="tok-com">${escapeHtml(line.slice(i))}</span>`;
+      break;
+    }
+    if (line[i] === '"' || line[i] === "'") {
+      const quote = line[i];
+      let j = i + 1;
+      while (j < line.length) {
+        if (line[j] === '\\') { j += 2; continue; }
+        if (line[j] === quote) { j++; break; }
+        j++;
+      }
+      out += `<span class="tok-str">${escapeHtml(line.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(line[i])) {
+      let j = i + 1;
+      while (j < line.length && /[A-Za-z0-9_$]/.test(line[j])) j++;
+      const word = line.slice(i, j);
+      if (JAVA_KEYWORDS.has(word)) out += `<span class="tok-kw">${word}</span>`;
+      else if (JAVA_TYPES.has(word)) out += `<span class="tok-type">${word}</span>`;
+      else out += escapeHtml(word);
+      i = j;
+      continue;
+    }
+    if (/[0-9]/.test(line[i])) {
+      let j = i + 1;
+      while (j < line.length && /[0-9._xXbBfFlL]/.test(line[j])) j++;
+      out += `<span class="tok-num">${escapeHtml(line.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+    out += escapeHtml(line[i]);
+    i++;
+  }
+  return out;
+}
+
+function describeUpcomingLine(rawLine, curr) {
+  const line = (rawLine || '').trim();
+  const prefix = `<strong>Next (▶ Line ${curr.line}):</strong> `;
+  if (!line) return `${prefix}Stepping in <code>${escapeHtml(curr.method)}()</code>.`;
+
+  if (/^for\s*\(/.test(line)) {
+    return `${prefix}Loop step — setting up or checking the loop condition <code>${escapeHtml(line.slice(0, 48))}</code>.`;
+  }
+  if (/^while\s*\(/.test(line)) {
+    return `${prefix}Loop check — testing if <code>${escapeHtml(line.slice(0, 46))}</code> is true or false.`;
+  }
+  if (/^(?:else\s+)?if\s*\(/.test(line)) {
+    return `${prefix}Decision — checking if <code>${escapeHtml(line.slice(0, 46))}</code> is true.`;
+  }
+  if (/^else\b/.test(line)) {
+    return `${prefix}Running the <code>else</code> path because the <code>if</code> was false.`;
+  }
+  if (/^return\b/.test(line)) {
+    return `${prefix}Returning the answer from <code>${escapeHtml(curr.method)}()</code> back to its caller!`;
+  }
+  if (/System\.out\.print|IO\.print/.test(line)) {
+    return `${prefix}About to print text onto the Output Screen below.`;
+  }
+  if (/\bnew\s+[A-Za-z_$][\w$<>[\]]*\s*\(/.test(line)) {
+    return `${prefix}About to build a new object in Heap Memory and store its arrow.`;
+  }
+  if (/^try\b/.test(line)) {
+    return `${prefix}Entering a <code>try</code> safety block to watch for errors.`;
+  }
+  if (/^catch\b/.test(line)) {
+    return `${prefix}Handling the caught error inside <code>catch</code>.`;
+  }
+  if (/^(?:int|double|float|long|short|byte|boolean|char|String|var|List|Map|Set|Scanner|[A-Z][\w$]*(?:<[^>]+>)?(?:\[\])*)\s+[A-Za-z_$][\w$]*\s*=/.test(line)) {
+    return `${prefix}About to create a new Variable Box: <code>${escapeHtml(line.replace(/;$/, '').slice(0, 52))}</code>.`;
+  }
+  if (/^[A-Za-z_$][\w$.[\]]*\s*(?:\+=|-=|\*=|\/=|%=|=|\+\+|--)/.test(line)) {
+    return `${prefix}About to update a value: <code>${escapeHtml(line.replace(/;$/, '').slice(0, 52))}</code>.`;
+  }
+  return `${prefix}About to run <code>${escapeHtml(line.slice(0, 56))}</code>.`;
+}
+
+function getLineText(fileName, sourcePath, lineNum) {
+  const mf = findMatchingFile(fileName, sourcePath);
+  const f = mf ? getFile(mf) : null;
+  if (!f || lineNum <= 0) return '';
+  return f.content.split('\n')[lineNum - 1] || '';
+}
+
+function buildStepNarrative(prev, curr) {
+  const currCode = getLineText(curr.file, curr.sourcePath, curr.line);
+
+  if (curr.kind === 'exception' && curr.exception) {
+    const ex = curr.exception;
+    const shortEx = ex.type.split('.').pop();
+    if (!ex.uncaught) {
+      return {
+        badge: 'CAUGHT',
+        cls: 'kind-exception',
+        nextText: `<strong>Line ${curr.line}:</strong> Caught <code>${escapeHtml(shortEx)}</code> — jumping into your <code>catch</code> block safely.`,
+        chips: [{ cls: 'is-change', text: `Caught ${shortEx}` }],
+      };
+    }
+    return {
+      badge: 'ERROR',
+      cls: 'kind-exception',
+      nextText: `<strong>Crash at Line ${curr.line} (${escapeHtml(shortEx)}):</strong> ${explainExceptionForKids(shortEx, ex.message)}`,
+      chips: [{ cls: 'is-change', text: `${shortEx} stopped program` }],
+    };
+  }
+
+  if (curr.kind === 'end') {
+    let extra = '';
+    if (state.trace.truncatedByMaxSteps) {
+      extra = ` Paused at ${state.trace.stepCount} steps (possible infinite loop).`;
+    } else if (state.trace.truncatedByTimeout) {
+      extra = ' Stopped after time limit (possible infinite loop).';
+    }
+    const chips = [];
+    if (curr.stdout) chips.push({ cls: 'is-print', text: `Printed: "${curr.stdout.replace(/\n$/, '')}"` });
+    chips.push({ cls: 'is-return', text: 'main() finished & cleared Call Stack' });
+    return {
+      badge: 'DONE',
+      cls: 'kind-end',
+      nextText: `<strong>Finished!</strong> All lines ran.${extra} Drag the slider above to replay any step.`,
+      chips,
+    };
+  }
+
+  if (!prev) {
+    return {
+      badge: 'START',
+      cls: '',
+      nextText: describeUpcomingLine(currCode, curr),
+      chips: [{ cls: 'is-call', text: `Opened ${curr.className}.${curr.method}() on Call Stack` }],
+    };
+  }
+
+  const chips = [];
+  let badge = `LINE ${curr.line}`;
+
+  if (curr.depth > prev.depth) {
+    const top = curr.frames[curr.frames.length - 1];
+    badge = 'CALL';
+    chips.push({ cls: 'is-call', text: `Pushed ${formatMethodLabel(top)} onto Call Stack` });
+  }
+
+  if (curr.returned?.length > 0) {
+    badge = 'RETURN';
+    for (const r of curr.returned) {
+      if (r.isVoid) {
+        chips.push({ cls: 'is-return', text: `${r.method} finished & popped` });
+      } else {
+        chips.push({ cls: 'is-return', text: `${r.method} returned ${r.value}` });
+      }
+    }
+  }
+
+  if (curr.stdout) {
+    badge = 'PRINT';
+    chips.push({ cls: 'is-print', text: `Printed: "${curr.stdout.replace(/\n$/, '')}"` });
+  }
+
+  const prevTop = prev.frames[prev.frames.length - 1];
+  const currTop = curr.frames[curr.frames.length - 1];
+  if (currTop && prevTop && curr.depth === prev.depth && currTop.method === prevTop.method) {
+    const prevMap = new Map(prevTop.locals.map((l) => [l.name, l.value]));
+    for (const lv of currTop.locals) {
+      if (lv.name === 'this') continue;
+      const oldV = prevMap.get(lv.name);
+      if (!oldV) {
+        chips.push({ cls: 'is-create', text: `Created ${lv.name} = ${formatValueShort(lv.value)}` });
+      } else if (valueSignature(oldV) !== valueSignature(lv.value)) {
+        chips.push({ cls: 'is-change', text: `${lv.name}: ${formatValueShort(oldV)} → ${formatValueShort(lv.value)}` });
+      }
+    }
+  }
+
+  const prevHeapIds = new Set(Object.keys(prev.heap || {}));
+  const newHeapObjs = Object.entries(curr.heap || {}).filter(([id]) => !prevHeapIds.has(id));
+  if (newHeapObjs.length > 0 && newHeapObjs.length <= 2) {
+    for (const [id, obj] of newHeapObjs) {
+      chips.push({ cls: 'is-heap', text: `Built ${obj.type}#${id} in Heap` });
+    }
+  }
+
+  for (const [id, obj] of Object.entries(curr.heap || {})) {
+    const oldObj = prev.heap?.[id];
+    if (!oldObj) continue;
+    if ((obj.kind === 'array' || obj.kind === 'list') && oldObj.elements) {
+      for (let i = 0; i < obj.elements.length; i++) {
+        if (i >= oldObj.elements.length) {
+          chips.push({ cls: 'is-heap', text: `Added ${formatValueShort(obj.elements[i])} to ${obj.type}#${id}` });
+        } else if (valueSignature(obj.elements[i]) !== valueSignature(oldObj.elements[i])) {
+          chips.push({ cls: 'is-change', text: `${obj.type}#${id}[${i}] → ${formatValueShort(obj.elements[i])}` });
+        }
+      }
+    } else if (obj.kind === 'object' && oldObj.fields) {
+      const oldFields = new Map(oldObj.fields.map((f) => [f.name, f.value]));
+      for (const f of obj.fields) {
+        const ov = oldFields.get(f.name);
+        if (ov && valueSignature(ov) !== valueSignature(f.value)) {
+          chips.push({ cls: 'is-change', text: `${obj.type}#${id}.${f.name} → ${formatValueShort(f.value)}` });
+        }
+      }
+    }
+  }
+
+  if (chips.length === 0) {
+    chips.push({ cls: 'is-idle', text: `Finished Line ${prev.line} and stepped to Line ${curr.line}` });
+  }
+
+  let nextText = describeUpcomingLine(currCode, curr);
+  if (state.stepIdx === state.trace.steps.length - 1) {
+    if (state.trace.truncatedByMaxSteps) {
+      nextText += ` • <strong>Paused at ${state.trace.stepCount} max steps (possible infinite loop)</strong>`;
+    } else if (state.trace.truncatedByTimeout) {
+      nextText += ' • <strong>Stopped after time limit (possible infinite loop)</strong>';
+    }
+  }
+
+  return { badge, cls: '', nextText, chips };
+}
+
+function explainExceptionForKids(shortEx, msg) {
+  switch (shortEx) {
+    case 'NullPointerException':
+      return `Tried to use an empty (<code>null</code>) reference. Check which arrow is missing before this line.`;
+    case 'ArrayIndexOutOfBoundsException':
+    case 'IndexOutOfBoundsException':
+      return `Index out of range — remember positions start at <code>0</code> and end at <code>length - 1</code>. (${escapeHtml(msg)})`;
+    case 'ArithmeticException':
+      return msg.includes('/ by zero') ? 'Cannot divide by zero!' : escapeHtml(msg);
+    case 'StackOverflowError':
+      return 'Too many stacked method calls — a recursive method likely missed its stopping condition.';
+    case 'NoSuchElementException':
+    case 'InputMismatchException':
+      return 'Scanner input did not match what the program expected. Check the Input drawer.';
+    default:
+      return escapeHtml(msg || `${shortEx} occurred.`);
+  }
+}
+
+function renderStoryBanner(prev, curr) {
+  const story = buildStepNarrative(prev, curr);
+  els.storyBanner.className = `story-banner ${story.cls}`;
+  els.storyIcon.textContent = story.badge;
+  els.storyNext.innerHTML = story.nextText;
+
+  els.storyActions.innerHTML = '';
+  for (const ch of story.chips) {
+    const span = document.createElement('span');
+    span.className = `action-chip ${ch.cls}`;
+    span.textContent = ch.text;
+    els.storyActions.appendChild(span);
+  }
+
+  els.returnPillSlot.innerHTML = '';
+  if (curr.returned?.length) {
+    for (const r of curr.returned) {
+      if (r.isVoid) continue;
+      const pill = document.createElement('div');
+      pill.className = 'return-pill';
+      pill.textContent = `${r.method} → ${r.value}`;
+      els.returnPillSlot.appendChild(pill);
+    }
+  }
+}
+
+function renderStackFrames(prev, curr, animateTransitions = false) {
+  const frames = curr.frames || [];
+  els.stackDepthBadge.textContent = `${frames.length} frame${frames.length === 1 ? '' : 's'}`;
+
+  if (frames.length === 0) {
+    els.stackContainer.innerHTML = '<div class="empty-hint">No active stack frames.</div>';
+    return;
+  }
+
+  const prevFrames = prev?.frames || [];
+  const prevTop = prevFrames[prevFrames.length - 1];
+  const prevTopMap = prevTop ? new Map(prevTop.locals.map((l) => [l.name, l.value])) : new Map();
+  const pushedCount = animateTransitions && frames.length > prevFrames.length ? frames.length - prevFrames.length : 0;
+  const justReturned = animateTransitions && curr.returned?.length > 0;
+
+  const frag = document.createDocumentFragment();
+
+  for (let i = frames.length - 1; i >= 0; i--) {
+    const f = frames[i];
+    const isTop = i === frames.length - 1;
+    const isInspected = state.inspectedFrameIdx === i;
+    const isNewlyPushed = pushedCount > 0 && i >= frames.length - pushedCount;
+
+    if (f.isUser === false) {
+      const bridge = document.createElement('div');
+      bridge.className = 'bridge-frame';
+      bridge.textContent = `via ${formatMethodLabel(f)}`;
+      frag.appendChild(bridge);
+      continue;
+    }
+
+    const card = document.createElement('div');
+    card.className = 'frame-card'
+      + (isTop ? ' active-frame' : ' inactive-frame')
+      + (isInspected ? ' inspected-frame' : '')
+      + (isNewlyPushed ? ' stack-push' : '')
+      + (isTop && justReturned ? ' frame-receive' : '');
+    card.title = isTop ? 'Currently running frame' : 'Click to inspect where this caller is paused';
+    card.addEventListener('click', () => {
+      state.inspectedFrameIdx = isTop ? null : i;
+      const mf = findMatchingFile(f.file, f.file);
+      if (mf && mf !== state.activeFile) {
+        state.activeFile = mf;
+        renderFileTabs();
+      }
+      renderDebugCodeView(curr);
+      els.stackContainer.querySelectorAll('.frame-card').forEach((el) => el.classList.remove('inspected-frame'));
+      if (!isTop) card.classList.add('inspected-frame');
+    });
+
+    const header = document.createElement('div');
+    header.className = 'frame-header';
+    header.innerHTML = `
+      <span class="frame-title">${escapeHtml(formatMethodLabel(f))}</span>
+      <span class="frame-loc">${escapeHtml(f.file || '')}:${f.line}</span>
+    `;
+    card.appendChild(header);
+
+    const grid = document.createElement('div');
+    grid.className = 'vars-grid';
+
+    const locals = (f.locals || []).filter((lv) => !(lv.name === 'args' && lv.value?.kind === 'ref' && curr.heap?.[lv.value.id]?.length === 0));
+    if (locals.length === 0) {
+      const none = document.createElement('div');
+      none.style.fontSize = '11.5px';
+      none.style.color = 'var(--text-muted)';
+      none.textContent = 'No local variables yet';
+      grid.appendChild(none);
+    } else {
+      for (const lv of locals) {
+        const oldVal = isTop && prevTop?.method === f.method && prev?.depth === curr.depth ? prevTopMap.get(lv.name) : null;
+        const changed = oldVal && valueSignature(oldVal) !== valueSignature(lv.value);
+        grid.appendChild(createVarBox(lv, changed ? oldVal : null));
+      }
+    }
+
+    card.appendChild(grid);
+    frag.appendChild(card);
+  }
+
+  els.stackContainer.innerHTML = '';
+  els.stackContainer.appendChild(frag);
+}
+
+const OBJECT_PALETTE = ['#0284c7', '#059669', '#d97706', '#e11d48', '#7c3aed', '#0d9488'];
+
+function getObjectColorInfo(id) {
+  const key = String(id);
+  const idx = state.allocOrigins.heapOrder?.get(key) ?? (Math.abs(Number(id) || 0));
+  const palIdx = idx % OBJECT_PALETTE.length;
+  return {
+    idx,
+    palIdx,
+    color: OBJECT_PALETTE[palIdx],
+    markerId: `arrow-head-c${palIdx}`,
+  };
+}
+
+function buildAllocationOrigins(trace) {
+  const heap = new Map();
+  const heapOrder = new Map();
+  const string = new Map();
+  const steps = trace?.steps || [];
+
+  const recordValOrigin = (val, origin) => {
+    if (val?.kind === 'string' && val.id != null) {
+      const k = String(val.id);
+      if (!string.has(k)) string.set(k, origin);
+    }
+  };
+
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    const prev = i > 0 ? steps[i - 1] : s;
+    const mf = findMatchingFile(prev.file, prev.sourcePath) || prev.file || '';
+    const origin = {
+      file: mf,
+      line: prev.line,
+      method: prev.method,
+    };
+
+    const topMain = s.frames?.[0];
+    for (const [id, obj] of Object.entries(s.heap || {})) {
+      if (!heap.has(id)) heap.set(id, origin);
+      const isEmptyArgs = obj.kind === 'array' && obj.type === 'String[]' && obj.length === 0
+        && topMain?.locals?.some((l) => l.name === 'args' && l.value?.id === Number(id));
+      if (!isEmptyArgs && !heapOrder.has(id)) {
+        heapOrder.set(id, heapOrder.size);
+      }
+    }
+    for (const f of s.frames || []) {
+      for (const lv of f.locals || []) recordValOrigin(lv.value, origin);
+    }
+    for (const st of s.statics || []) recordValOrigin(st.value, origin);
+    for (const obj of Object.values(s.heap || {})) {
+      for (const field of obj.fields || []) recordValOrigin(field.value, origin);
+      for (const el of obj.elements || []) recordValOrigin(el, origin);
+      for (const ent of obj.entries || []) {
+        recordValOrigin(ent.key, origin);
+        recordValOrigin(ent.value, origin);
+      }
+    }
+  }
+  return { heap, heapOrder, string };
+}
+
+function parseIntLocal(val) {
+  if (!val) return null;
+  if (val.kind === 'primitive' && (val.type === 'int' || val.type === 'long' || val.type === 'short' || val.type === 'byte')) {
+    const n = Number(String(val.display).replace(/L$/i, ''));
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function parseComparableVal(val) {
+  if (!val) return null;
+  if (val.kind === 'primitive') {
+    if (val.type === 'char') return String(val.display).slice(1, -1);
+    const n = Number(String(val.display).replace(/L$/i, ''));
+    return Number.isFinite(n) ? n : val.display;
+  }
+  if (val.kind === 'string') return val.raw ?? val.display;
+  if (val.kind === 'boxed') {
+    const n = Number(val.display);
+    return Number.isFinite(n) ? n : val.display;
+  }
+  return null;
+}
+
+function extractBinarySearchContext(step) {
+  if (!step?.frames?.length) return null;
+  const frame = step.frames[step.frames.length - 1];
+  const locals = frame.locals || [];
+  if (locals.length === 0) return null;
+
+  // Find an array or list variable in this frame
+  const seqCandidates = locals
+    .filter((lv) => lv.value?.kind === 'ref' && step.heap?.[lv.value.id])
+    .map((lv) => ({ id: lv.value.id, name: lv.name, obj: step.heap[lv.value.id] }))
+    .filter(({ obj }) => ((obj.kind === 'array' || obj.kind === 'list') && obj.type !== 'String[]') || (obj.kind === 'array' && obj.type === 'String[]' && obj.length > 0));
+
+  // Prefer non-args arrays
+  const seq = seqCandidates.find((c) => c.name !== 'args') || seqCandidates[0];
+  if (!seq || !seq.obj.elements || seq.obj.elements.length === 0) return null;
+
+  const byName = new Map(locals.map((lv) => [lv.name.toLowerCase(), lv]));
+  const pickInt = (names) => {
+    for (const n of names) {
+      const lv = byName.get(n);
+      if (lv) {
+        const num = parseIntLocal(lv.value);
+        if (num !== null) return { name: lv.name, val: num };
+      }
+    }
+    return null;
+  };
+  const pickVar = (names) => {
+    for (const n of names) {
+      const lv = byName.get(n);
+      if (lv) return lv;
+    }
+    return null;
+  };
+
+  const lowVar = pickInt(['left', 'low', 'lo', 'l', 'start', 'first', 'minidx']);
+  const highVar = pickInt(['right', 'high', 'hi', 'r', 'end', 'last', 'maxidx']);
+  if (!lowVar || !highVar) return null;
+
+  const len = seq.obj.elements.length;
+  if (lowVar.val < 0 || lowVar.val > len || highVar.val < -1 || highVar.val >= len) return null;
+
+  const midVar = pickInt(['mid', 'm', 'middle', 'mididx', 'guess']);
+  const targetVar = pickVar(['target', 'key', 'search', 'find', 'x', 'val', 'item', 'goal']);
+
+  // Guard against unrelated loops (require mid variable OR binary-search naming/midpoint math in code)
+  const fileObj = getFile(findMatchingFile(frame.file, frame.file) || state.activeFile);
+  const srcText = fileObj?.content || '';
+  const looksLikeBinarySearch = Boolean(midVar)
+    || /binary/i.test(frame.method || '')
+    || /binary/i.test(srcText)
+    || /\/\s*2\b|>>>\s*1\b/.test(srcText);
+  if (!looksLikeBinarySearch) return null;
+
+  return {
+    arrId: String(seq.id),
+    arrName: seq.name,
+    elements: seq.obj.elements,
+    low: lowVar.val,
+    lowName: lowVar.name,
+    high: highVar.val,
+    highName: highVar.name,
+    mid: midVar ? midVar.val : null,
+    midName: midVar ? midVar.name : null,
+    targetDisplay: targetVar ? formatValueShort(targetVar.value) : null,
+    targetComp: targetVar ? parseComparableVal(targetVar.value) : null,
+  };
+}
+
+function renderBinarySearch(prev, curr) {
+  let ctx = extractBinarySearchContext(curr);
+  let returnedResult = null;
+
+  // Keep showing the final state briefly on the exact step when binarySearch returns to caller
+  if (!ctx && prev && curr.returned?.length) {
+    const prevCtx = extractBinarySearchContext(prev);
+    const ret = curr.returned.find((r) => !r.isVoid);
+    if (prevCtx && ret) {
+      ctx = prevCtx;
+      returnedResult = Number(ret.value);
+    }
+  }
+
+  if (!ctx) {
+    els.bsearchContainer.innerHTML = '';
+    return null;
+  }
+
+  const prevCtx = prev ? extractBinarySearchContext(prev) : null;
+  els.bsearchTargetBadge.textContent = ctx.targetDisplay !== null
+    ? `target = ${ctx.targetDisplay}`
+    : `${ctx.arrName}[0..${ctx.elements.length - 1}]`;
+
+  const cInfo = getObjectColorInfo(ctx.arrId);
+  const card = document.createElement('div');
+  card.className = 'bsearch-card';
+  card.dataset.heapId = ctx.arrId;
+  card.style.setProperty('--obj-color', cInfo.color);
+  card.addEventListener('mouseenter', () => highlightHeapTarget(ctx.arrId, true));
+  card.addEventListener('mouseleave', () => highlightHeapTarget(ctx.arrId, false));
+
+  const track = document.createElement('div');
+  track.className = 'bsearch-track';
+
+  const len = ctx.elements.length;
+  const emptyWindow = ctx.low > ctx.high;
+  let midComp = null;
+  let isMatch = false;
+
+  if (ctx.mid !== null && ctx.mid >= 0 && ctx.mid < len) {
+    midComp = parseComparableVal(ctx.elements[ctx.mid]);
+    if (ctx.targetComp !== null && midComp === ctx.targetComp) {
+      isMatch = true;
+    }
+  }
+  if (returnedResult !== null && Number.isFinite(returnedResult) && returnedResult >= 0 && returnedResult < len) {
+    isMatch = true;
+  }
+
+  for (let i = 0; i < len; i++) {
+    const slot = document.createElement('div');
+    slot.className = 'bsearch-slot';
+
+    const ptrs = document.createElement('div');
+    ptrs.className = 'bsearch-ptrs';
+    if (i === ctx.low) {
+      const p = document.createElement('span');
+      p.className = 'bsearch-ptr ptr-l';
+      p.textContent = 'L';
+      p.title = `${ctx.lowName} = ${ctx.low}`;
+      ptrs.appendChild(p);
+    }
+    if (i === ctx.mid) {
+      const p = document.createElement('span');
+      p.className = 'bsearch-ptr ptr-m';
+      p.textContent = 'M';
+      p.title = `${ctx.midName} = ${ctx.mid}`;
+      ptrs.appendChild(p);
+    }
+    if (i === ctx.high) {
+      const p = document.createElement('span');
+      p.className = 'bsearch-ptr ptr-r';
+      p.textContent = 'R';
+      p.title = `${ctx.highName} = ${ctx.high}`;
+      ptrs.appendChild(p);
+    }
+    slot.appendChild(ptrs);
+
+    const inRange = i >= ctx.low && i <= ctx.high;
+    const wasInRange = prevCtx ? (i >= prevCtx.low && i <= prevCtx.high) : true;
+    const newlyEliminated = !inRange && wasInRange && prevCtx !== null;
+
+    const cell = document.createElement('div');
+    let cls = 'bsearch-cell';
+    if ((isMatch && i === ctx.mid) || (returnedResult === i)) {
+      cls += ' is-found';
+    } else if (i === ctx.mid && inRange) {
+      cls += ' is-mid';
+    } else if (inRange) {
+      cls += ' is-active-range';
+    } else {
+      cls += ' is-eliminated';
+      if (newlyEliminated) cls += ' is-newly-eliminated';
+    }
+    cell.className = cls;
+
+    const idxSpan = document.createElement('span');
+    idxSpan.className = 'bsearch-idx';
+    idxSpan.textContent = `[${i}]`;
+    cell.appendChild(idxSpan);
+
+    const valSpan = document.createElement('span');
+    valSpan.className = 'bsearch-val';
+    valSpan.textContent = formatValueShort(ctx.elements[i]);
+    cell.appendChild(valSpan);
+
+    slot.appendChild(cell);
+    track.appendChild(slot);
+  }
+  card.appendChild(track);
+
+  const status = document.createElement('div');
+  status.className = 'bsearch-status' + (isMatch ? ' is-found' : (emptyWindow ? ' is-miss' : ''));
+  if (returnedResult !== null && Number.isFinite(returnedResult)) {
+    status.innerHTML = returnedResult >= 0
+      ? `<strong>Found!</strong> Returned index <code>${returnedResult}</code>.`
+      : `<strong>Not found.</strong> Returned <code>${returnedResult}</code> because the search window became empty.`;
+  } else if (emptyWindow) {
+    status.innerHTML = `<strong>Empty window</strong> (<code>${escapeHtml(ctx.lowName)}=${ctx.low} &gt; ${escapeHtml(ctx.highName)}=${ctx.high}</code>) — target is not in the array.`;
+  } else if (ctx.mid !== null && ctx.mid >= 0 && ctx.mid < len) {
+    const midDisp = formatValueShort(ctx.elements[ctx.mid]);
+    if (isMatch) {
+      status.innerHTML = `<strong>Match!</strong> Middle <code>[${ctx.mid}] = ${escapeHtml(midDisp)}</code> equals target <code>${escapeHtml(ctx.targetDisplay)}</code>.`;
+    } else if (ctx.targetComp !== null && typeof midComp === 'number' && typeof ctx.targetComp === 'number') {
+      if (midComp < ctx.targetComp) {
+        status.innerHTML = `Middle <code>[${ctx.mid}] = ${escapeHtml(midDisp)}</code> &lt; target <code>${escapeHtml(ctx.targetDisplay)}</code> → throw away left side, keep <code>[${ctx.mid + 1}..${ctx.high}]</code>.`;
+      } else {
+        status.innerHTML = `Middle <code>[${ctx.mid}] = ${escapeHtml(midDisp)}</code> &gt; target <code>${escapeHtml(ctx.targetDisplay)}</code> → throw away right side, keep <code>[${ctx.low}..${ctx.mid - 1}]</code>.`;
+      }
+    } else {
+      status.innerHTML = `Checking middle <code>[${ctx.mid}] = ${escapeHtml(midDisp)}</code> inside window <code>[${ctx.low}..${ctx.high}]</code>.`;
+    }
+  } else {
+    status.innerHTML = `Search window: <code>[${ctx.low}..${ctx.high}]</code> (${ctx.high - ctx.low + 1} items left to check).`;
+  }
+  card.appendChild(status);
+
+  els.bsearchContainer.innerHTML = '';
+  els.bsearchContainer.appendChild(card);
+  return ctx.arrId;
+}
+
+function renderMetaspace(prev, curr) {
+  const classes = curr.classes || [];
+  const statics = curr.statics || [];
+  // Show Metaspace only when needed (static variables exist OR multiple classes are loaded)
+  if (statics.length === 0 && classes.length <= 1) {
+    els.metaspaceContainer.innerHTML = '';
+    return false;
+  }
+
+  els.metaspaceCountBadge.textContent = String(classes.length);
+
+  const prevClassNames = new Set((prev?.classes || []).map((c) => c.fullName || c.name));
+  const prevStaticMap = new Map((prev?.statics || []).map((s) => [`${s.className}.${s.name}`, s.value]));
+
+  const frag = document.createDocumentFragment();
+  for (const cls of classes) {
+    const clsStatics = statics.filter((s) => s.className === cls.name);
+    if (clsStatics.length === 0 && classes.length <= 1) continue;
+
+    const clsKey = cls.fullName || cls.name;
+    const isNew = prev && !prevClassNames.has(clsKey);
+
+    const card = document.createElement('div');
+    card.className = `meta-card${isNew ? ' is-new' : ''}`;
+    card.title = cls.methods?.length ? `Methods in Metaspace: ${cls.methods.join(', ')}` : 'Loaded in Metaspace';
+
+    const header = document.createElement('div');
+    header.className = 'meta-header';
+    header.innerHTML = `
+      <span class="meta-title">class ${escapeHtml(cls.name)}</span>
+      <span class="heap-id-badge">${isNew ? 'LOADED' : 'Metaspace'}</span>
+    `;
+    card.appendChild(header);
+
+    if (clsStatics.length > 0) {
+      const grid = document.createElement('div');
+      grid.className = 'vars-grid';
+      for (const st of clsStatics) {
+        const prevV = prevStaticMap.get(`${st.className}.${st.name}`);
+        const changed = prevV && valueSignature(prevV) !== valueSignature(st.value);
+        grid.appendChild(createVarBox({ name: `static ${st.name}`, type: st.type, value: st.value }, changed ? prevV : null, 'Metaspace'));
+      }
+      card.appendChild(grid);
+    }
+
+    frag.appendChild(card);
+  }
+
+  els.metaspaceContainer.innerHTML = '';
+  els.metaspaceContainer.appendChild(frag);
+  return true;
+}
+
+function renderStringPool(prev, curr) {
+  const activeStrings = new Map();
+
+  const collectStr = (val, userLabel) => {
+    if (val?.kind === 'string' && val.id != null) {
+      const k = String(val.id);
+      if (!activeStrings.has(k)) {
+        activeStrings.set(k, { id: k, display: val.display, users: [] });
+      }
+      activeStrings.get(k).users.push(userLabel);
+    }
+  };
+
+  for (const f of curr.frames || []) {
+    for (const lv of f.locals || []) {
+      collectStr(lv.value, `${formatMethodLabel(f)} → ${lv.name}`);
+    }
+  }
+  for (const st of curr.statics || []) {
+    collectStr(st.value, `${st.className}.${st.name}`);
+  }
+  for (const [id, obj] of Object.entries(curr.heap || {})) {
+    for (const field of obj.fields || []) {
+      collectStr(field.value, `${obj.type}#${id}.${field.name}`);
+    }
+    (obj.elements || []).forEach((el, idx) => collectStr(el, `${obj.type}#${id}[${idx}]`));
+    (obj.entries || []).forEach((ent) => {
+      collectStr(ent.key, `${obj.type}#${id} key`);
+      collectStr(ent.value, `${obj.type}#${id} val`);
+    });
+  }
+
+  if (activeStrings.size === 0) {
+    els.stringPoolContainer.innerHTML = '';
+    return false;
+  }
+
+  els.stringCountBadge.textContent = String(activeStrings.size);
+
+  const prevStrIds = new Set();
+  if (prev) {
+    const scanPrev = (v) => { if (v?.kind === 'string' && v.id != null) prevStrIds.add(String(v.id)); };
+    for (const f of prev.frames || []) for (const lv of f.locals || []) scanPrev(lv.value);
+    for (const st of prev.statics || []) scanPrev(st.value);
+    for (const obj of Object.values(prev.heap || {})) {
+      for (const field of obj.fields || []) scanPrev(field.value);
+      for (const el of obj.elements || []) scanPrev(el);
+      for (const ent of obj.entries || []) { scanPrev(ent.key); scanPrev(ent.value); }
+    }
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const [id, info] of activeStrings.entries()) {
+    const isNew = prev && !prevStrIds.has(id);
+    const origin = state.allocOrigins.string.get(id);
+    const card = document.createElement('div');
+    card.className = `string-card${isNew ? ' is-new' : ''}`;
+    card.dataset.stringId = id;
+    card.title = `${origin?.file ? `Created at ${origin.file}:${origin.line} • ` : ''}Used by: ${info.users.join(', ')}`;
+    card.innerHTML = `
+      <span class="string-val">${escapeHtml(info.display)}</span>
+      <span class="heap-id-badge">#${id}</span>
+    `;
+    frag.appendChild(card);
+  }
+
+  els.stringPoolContainer.innerHTML = '';
+  els.stringPoolContainer.appendChild(frag);
+  return true;
+}
+
+function highlightStringTarget(id, active) {
+  const card = els.stringPoolContainer.querySelector(`[data-string-id="${id}"]`);
+  if (card) card.classList.toggle('highlight-target', active);
+}
+
+function createVarBox(lv, prevVal, frameZone = 'Stack Frame') {
+  const val = lv.value;
+  const box = document.createElement('div');
+  box.className = `var-box ${getTypeColorClass(val, lv.type)}${prevVal ? ' changed' : ''}`;
+
+  const meta = document.createElement('div');
+  meta.className = 'var-meta';
+  meta.innerHTML = `<span class="var-name">${escapeHtml(lv.name)}</span><span>${escapeHtml(lv.type)}</span>`;
+  box.appendChild(meta);
+
+  const valDiv = document.createElement('div');
+  valDiv.className = 'var-val';
+
+  if (val?.kind === 'ref') {
+    const cInfo = getObjectColorInfo(val.id);
+    const anchor = document.createElement('span');
+    anchor.className = 'ref-anchor';
+    anchor.dataset.refSource = 'stack';
+    anchor.dataset.refTarget = String(val.id);
+    anchor.style.color = cInfo.color;
+    anchor.innerHTML = `<span class="ref-dot"></span><span>${escapeHtml(val.type)}#${val.id}</span>`;
+    anchor.addEventListener('mouseenter', () => highlightHeapTarget(val.id, true));
+    anchor.addEventListener('mouseleave', () => highlightHeapTarget(val.id, false));
+    valDiv.appendChild(anchor);
+    box.style.setProperty('--ref-color', cInfo.color);
+    box.title = `Variable in ${frameZone} → points to Heap #${val.id}`;
+  } else if (val?.kind === 'string' && val.id != null) {
+    valDiv.textContent = formatValueShort(val);
+    box.addEventListener('mouseenter', () => highlightStringTarget(val.id, true));
+    box.addEventListener('mouseleave', () => highlightStringTarget(val.id, false));
+    box.title = `Variable in ${frameZone} → String Pool #${val.id}`;
+  } else {
+    valDiv.textContent = formatValueShort(val);
+    box.title = `Stored directly in ${frameZone}`;
+  }
+  box.appendChild(valDiv);
+
+  if (prevVal) {
+    const diff = document.createElement('div');
+    diff.className = 'var-diff';
+    diff.textContent = `was ${formatValueShort(prevVal)}`;
+    box.appendChild(diff);
+  }
+  return box;
+}
+
+function getTypeColorClass(val, typeName) {
+  if (!val) return '';
+  if (val.kind === 'ref') return 'type-ref';
+  if (val.kind === 'string' || typeName === 'String' || typeName === 'char') return 'type-str';
+  if (typeName === 'boolean' || typeName === 'Boolean') return 'type-bool';
+  return 'type-num';
+}
+
+function collectIncomingPointers(curr) {
+  const map = new Map(); // heapId -> string[]
+  const add = (id, label) => {
+    const key = String(id);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(label);
+  };
+  for (const f of curr.frames || []) {
+    for (const lv of f.locals || []) {
+      if (lv.value?.kind === 'ref') {
+        add(lv.value.id, `${formatMethodLabel(f)} → ${lv.name}`);
+      }
+    }
+  }
+  for (const [id, obj] of Object.entries(curr.heap || {})) {
+    for (const field of obj.fields || []) {
+      if (field.value?.kind === 'ref') {
+        add(field.value.id, `${obj.type}#${id}.${field.name}`);
+      }
+    }
+    (obj.elements || []).forEach((el, idx) => {
+      if (el?.kind === 'ref') {
+        add(el.id, `${obj.type}#${id}[${idx}]`);
+      }
+    });
+  }
+  return map;
+}
+
+function renderHeapObjects(prev, curr, excludeId = null) {
+  const heapEntries = Object.entries(curr.heap || {}).filter(([id, obj]) => {
+    if (excludeId && id === String(excludeId)) return false;
+    if (obj.kind === 'array' && obj.type === 'String[]' && obj.length === 0) {
+      const topMain = curr.frames?.[0];
+      const onlyArgs = topMain?.locals?.some((l) => l.name === 'args' && l.value?.id === Number(id));
+      if (onlyArgs) return false;
+    }
+    return true;
+  });
+
+  if (heapEntries.length === 0) {
+    els.heapContainer.innerHTML = '';
+    return false;
+  }
+
+  els.heapCountBadge.textContent = String(heapEntries.length);
+
+  const incomingMap = collectIncomingPointers(curr);
+  const prevHeap = prev?.heap || {};
+  const frag = document.createDocumentFragment();
+
+  for (const [id, obj] of heapEntries) {
+    const oldObj = prevHeap[id];
+    const isNew = prev && !oldObj;
+
+    const alloc = state.allocOrigins.heap.get(id);
+    const ptrs = incomingMap.get(id) || [];
+    const cInfo = getObjectColorInfo(id);
+
+    const card = document.createElement('div');
+    card.className = `heap-card${isNew ? ' is-new' : ''}`;
+    card.dataset.heapId = id;
+    card.style.setProperty('--obj-color', cInfo.color);
+    card.title = [
+      alloc?.file ? `Allocated in Heap at ${alloc.file}:${alloc.line} (${alloc.method}())` : 'Allocated in Heap Memory',
+      ptrs.length ? `Pointed to by: ${ptrs.join(', ')}` : null,
+    ].filter(Boolean).join(' • ');
+    card.addEventListener('mouseenter', () => highlightHeapTarget(id, true));
+    card.addEventListener('mouseleave', () => highlightHeapTarget(id, false));
+
+    const header = document.createElement('div');
+    header.className = 'heap-card-header';
+    const allocBadge = isNew && alloc?.file ? `NEW • ${alloc.file}:${alloc.line}` : `#${id}`;
+    const sharedPill = ptrs.length > 1 ? `<span class="shared-badge">Shared ×${ptrs.length}</span>` : '';
+    header.innerHTML = `
+      <span class="heap-type">${escapeHtml(obj.type)}${obj.length !== undefined ? ` (${obj.length})` : ''}${sharedPill}</span>
+      <span class="heap-id-badge">${escapeHtml(allocBadge)}</span>
+    `;
+    card.appendChild(header);
+
+    if (obj.kind === 'array' || obj.kind === 'list' || obj.kind === 'set') {
+      const row = document.createElement('div');
+      row.className = 'train-row';
+      const elems = obj.elements || [];
+      if (elems.length === 0) {
+        row.innerHTML = '<span style="font-size:11.5px;color:var(--text-muted)">Empty (0 items)</span>';
+      } else {
+        elems.forEach((ev, idx) => {
+          const oldEl = oldObj?.elements?.[idx];
+          const changed = oldObj && (!oldEl || valueSignature(oldEl) !== valueSignature(ev));
+          const car = document.createElement('div');
+          car.className = `train-car${changed ? ' changed' : ''}`;
+
+          const idxSpan = document.createElement('span');
+          idxSpan.className = 'train-idx';
+          idxSpan.textContent = obj.kind === 'set' ? 'item' : `[${idx}]`;
+          car.appendChild(idxSpan);
+
+          const valSpan = document.createElement('span');
+          valSpan.className = 'train-val';
+          if (ev?.kind === 'ref') {
+            const rc = getObjectColorInfo(ev.id).color;
+            valSpan.innerHTML = `<span class="ref-anchor" style="color:${rc}" data-ref-source="heap" data-ref-target="${ev.id}"><span class="ref-dot"></span>#${ev.id}</span>`;
+          } else {
+            valSpan.textContent = formatValueShort(ev);
+          }
+          car.appendChild(valSpan);
+          row.appendChild(car);
+        });
+      }
+      card.appendChild(row);
+    } else if (obj.kind === 'map') {
+      const table = document.createElement('div');
+      table.className = 'map-table';
+      const entries = obj.entries || [];
+      if (entries.length === 0) {
+        table.innerHTML = '<span style="font-size:11.5px;color:var(--text-muted)">Empty {}</span>';
+      } else {
+        for (const ent of entries) {
+          const r = document.createElement('div');
+          r.className = 'map-row';
+          const kSpan = document.createElement('span');
+          kSpan.className = 'map-key';
+          kSpan.textContent = formatValueShort(ent.key);
+          const arrow = document.createElement('span');
+          arrow.textContent = '→';
+          const vSpan = document.createElement('span');
+          if (ent.value?.kind === 'ref') {
+            const rc = getObjectColorInfo(ent.value.id).color;
+            vSpan.innerHTML = `<span class="ref-anchor" style="color:${rc}" data-ref-source="heap" data-ref-target="${ent.value.id}"><span class="ref-dot"></span>${escapeHtml(ent.value.type)}#${ent.value.id}</span>`;
+          } else {
+            vSpan.textContent = formatValueShort(ent.value);
+          }
+          r.appendChild(kSpan);
+          r.appendChild(arrow);
+          r.appendChild(vSpan);
+          table.appendChild(r);
+        }
+      }
+      card.appendChild(table);
+    } else {
+      const list = document.createElement('div');
+      list.className = 'fields-list';
+      const fields = obj.fields || [];
+      if (fields.length === 0) {
+        list.innerHTML = '<span style="font-size:11.5px;color:var(--text-muted)">No instance fields</span>';
+      } else {
+        const oldFieldMap = oldObj?.fields ? new Map(oldObj.fields.map((f) => [f.name, f.value])) : null;
+        for (const f of fields) {
+          const ov = oldFieldMap ? oldFieldMap.get(f.name) : null;
+          const changed = oldFieldMap && (!ov || valueSignature(ov) !== valueSignature(f.value));
+
+          const row = document.createElement('div');
+          row.className = `field-row${changed ? ' changed' : ''}`;
+
+          const nameSpan = document.createElement('span');
+          nameSpan.className = 'field-name';
+          nameSpan.textContent = f.name;
+          row.appendChild(nameSpan);
+
+          const valSpan = document.createElement('span');
+          if (f.value?.kind === 'ref') {
+            const rc = getObjectColorInfo(f.value.id).color;
+            valSpan.innerHTML = `<span class="ref-anchor" style="color:${rc}" data-ref-source="heap" data-ref-target="${f.value.id}"><span class="ref-dot"></span>${escapeHtml(f.value.type)}#${f.value.id}</span>`;
+          } else {
+            valSpan.textContent = formatValueShort(f.value);
+          }
+          row.appendChild(valSpan);
+          list.appendChild(row);
+        }
+      }
+      card.appendChild(list);
+    }
+
+    frag.appendChild(card);
+  }
+
+  els.heapContainer.innerHTML = '';
+  els.heapContainer.appendChild(frag);
+
+  els.heapContainer.querySelectorAll('.ref-anchor[data-ref-target]').forEach((anchor) => {
+    const tid = anchor.dataset.refTarget;
+    anchor.addEventListener('mouseenter', (e) => {
+      e.stopPropagation();
+      highlightHeapTarget(tid, true);
+    });
+    anchor.addEventListener('mouseleave', (e) => {
+      e.stopPropagation();
+      highlightHeapTarget(tid, false);
+    });
+  });
+  return true;
+}
+
+function highlightHeapTarget(id, active) {
+  const card = els.rightMemoryCol.querySelector(`[data-heap-id="${id}"]`);
+  if (card) card.classList.toggle('highlight-target', active);
+
+  const paths = els.arrowLayer.querySelectorAll('path');
+  paths.forEach((p) => {
+    if (!active) {
+      p.classList.remove('dimmed', 'spotlight');
+    } else if (p.dataset.targetId === String(id)) {
+      p.classList.add('spotlight');
+      p.classList.remove('dimmed');
+    } else {
+      p.classList.add('dimmed');
+      p.classList.remove('spotlight');
+    }
+  });
+}
+
+// Clean SVG Bezier arrows routed through dedicated middle/right gutters so they never overlap text
+function drawReferenceArrows(animateNew = false) {
+  const svg = els.arrowLayer;
+  const existingNew = new Set();
+  if (!animateNew) {
+    svg.querySelectorAll('path.is-new-arrow').forEach((p) => {
+      if (p.dataset.refKey) existingNew.add(p.dataset.refKey);
+    });
+  }
+  svg.querySelectorAll('path').forEach((p) => p.remove());
+
+  const stageRect = els.memoryStage.getBoundingClientRect();
+  svg.setAttribute('width', els.memoryStage.scrollWidth);
+  svg.setAttribute('height', els.memoryStage.scrollHeight);
+
+  const stackColEl = els.memoryStage.querySelector('.stack-column');
+  const stackColRight = stackColEl
+    ? stackColEl.getBoundingClientRect().right - stageRect.left + els.memoryStage.scrollLeft
+    : 0;
+
+  const sources = els.memoryStage.querySelectorAll('[data-ref-target]');
+  const scrollTop = els.memoryStage.scrollTop;
+  const scrollLeft = els.memoryStage.scrollLeft;
+
+  let stackArrowIdx = 0;
+  let heapArrowIdx = 0;
+  const nextRefKeys = new Set();
+
+  sources.forEach((srcEl) => {
+    const targetId = srcEl.dataset.refTarget;
+    const targetEl = els.rightMemoryCol.querySelector(`[data-heap-id="${targetId}"]`);
+    if (!targetEl) return;
+
+    const sRect = srcEl.getBoundingClientRect();
+    const tRect = targetEl.getBoundingClientRect();
+    const fromHeap = srcEl.dataset.refSource === 'heap';
+    const cInfo = getObjectColorInfo(targetId);
+    const refKey = `${fromHeap ? 'H' : 'S'}:${srcEl.textContent.trim()}->${targetId}`;
+    nextRefKeys.add(refKey);
+    const isNewArrow = animateNew ? !state.prevRefKeys.has(refKey) : existingNew.has(refKey);
+
+    let d;
+    if (fromHeap) {
+      // Route along dedicated right gutter with per-object lane separation
+      const x1 = sRect.right - stageRect.left + scrollLeft + 4;
+      const y1 = sRect.top + sRect.height / 2 - stageRect.top + scrollTop;
+      const x2 = tRect.right - stageRect.left + scrollLeft + 2;
+      const y2 = tRect.top + 16 - stageRect.top + scrollTop;
+      const laneOffset = 12 + (heapArrowIdx % 5) * 6;
+      const arcX = Math.max(x1, x2) + laneOffset;
+      d = `M ${x1} ${y1} C ${arcX} ${y1}, ${arcX} ${y2}, ${x2} ${y2}`;
+      heapArrowIdx++;
+    } else {
+      // Exit from the right edge of the var-box, travel through the open 44px middle channel
+      const varBox = srcEl.closest('.var-box') || srcEl;
+      const vRect = varBox.getBoundingClientRect();
+      const x1 = Math.max(vRect.right, sRect.right) - stageRect.left + scrollLeft + 2;
+      const y1 = vRect.top + vRect.height / 2 - stageRect.top + scrollTop;
+      const x2 = tRect.left - stageRect.left + scrollLeft - 2;
+      const y2 = tRect.top + 16 + (stackArrowIdx % 4) * 6 - stageRect.top + scrollTop;
+      const channelMid = Math.max(x1 + 10, stackColRight + 10 + (cInfo.palIdx % 4) * 7);
+      d = `M ${x1} ${y1} C ${channelMid} ${y1}, ${x2 - 20} ${y2}, ${x2} ${y2}`;
+      stackArrowIdx++;
+    }
+
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    path.dataset.targetId = targetId;
+    path.dataset.refKey = refKey;
+    path.style.stroke = cInfo.color;
+    path.setAttribute('class', `ref-arrow-path ${fromHeap ? 'from-heap' : 'from-stack'}${isNewArrow ? ' is-new-arrow' : ''}`);
+    path.setAttribute('marker-end', `url(#${cInfo.markerId})`);
+    svg.appendChild(path);
+  });
+
+  if (animateNew) {
+    state.prevRefKeys = nextRefKeys;
+  }
+}
+
+function renderConsoleOutput() {
+  const steps = state.trace.steps;
+  let priorOut = '';
+  let priorErr = '';
+  for (let i = 0; i < state.stepIdx; i++) {
+    if (steps[i].stdout) priorOut += steps[i].stdout;
+    if (steps[i].stderr) priorErr += steps[i].stderr;
+  }
+
+  const curr = steps[state.stepIdx];
+  const currOut = curr.stdout || '';
+  const currErr = curr.stderr || '';
+
+  let trailingOut = '';
+  let trailingErr = '';
+  if (state.stepIdx === steps.length - 1) {
+    trailingOut = state.trace.trailingStdout || '';
+    trailingErr = state.trace.trailingStderr || '';
+  }
+
+  const totalOut = priorOut + currOut + trailingOut;
+  const totalErr = priorErr + currErr + trailingErr;
+
+  if (!totalOut && !totalErr) {
+    els.consoleStatus.textContent = '';
+    els.copyOutputBtn.classList.add('hidden');
+    els.consoleOutput.innerHTML = '<span class="console-placeholder">No output yet at this step...</span>';
+    return;
+  }
+
+  els.copyOutputBtn.classList.remove('hidden');
+  els.consoleStatus.textContent = currOut || trailingOut ? 'Updated' : '';
+  let html = escapeHtml(priorOut);
+  if (currOut + trailingOut) {
+    html += `<span class="console-new">${escapeHtml(currOut + trailingOut)}</span>`;
+  }
+  if (totalErr) {
+    html += `<span class="console-err">${escapeHtml(totalErr)}</span>`;
+  }
+  els.consoleOutput.innerHTML = html;
+  els.consoleOutput.scrollTop = els.consoleOutput.scrollHeight;
+}
+
+function formatMethodLabel(frame) {
+  if (!frame) return '';
+  const shortCls = (frame.className || '').split('.').pop();
+  if (frame.method === '<init>') return `new ${shortCls}()`;
+  if (frame.method && frame.method.startsWith('lambda$')) return `${shortCls}.lambda()`;
+  return `${shortCls}.${frame.method}()`;
+}
+
+function formatValueShort(v) {
+  if (!v) return 'null';
+  if (v.kind === 'ref') return `${v.type}#${v.id}`;
+  return v.display ?? 'null';
+}
+
+function valueSignature(v) {
+  if (!v) return 'null';
+  if (v.kind === 'ref') return `ref:${v.id}`;
+  return `${v.kind}:${v.display}`;
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+init();
