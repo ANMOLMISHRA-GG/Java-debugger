@@ -12,6 +12,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const ENGINE_SRC = path.join(__dirname, 'engine', 'JdiTracer.java');
 const ENGINE_BUILD = path.join(__dirname, 'engine', 'build');
 const PORT = Number(process.env.PORT || 3456);
+const HOST = process.env.HOST || '0.0.0.0';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -547,6 +548,6 @@ const server = http.createServer(async (req, res) => {
 });
 
 await ensureTracerCompiled();
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Philosopher Visual Java Debugger running at http://127.0.0.1:${PORT}`);
+server.listen(PORT, HOST, () => {
+  console.log(`Philosopher Visual Java Debugger running at http://${HOST}:${PORT}`);
 });
