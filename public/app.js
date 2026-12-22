@@ -39,7 +39,13 @@ const state = {
   isPlaying: false,
   playTimer: null,
   playSpeedMs: 750,
+  arrowSyncTimer: null,
+  isScrubbing: false,
+  debugCodeCache: { file: null, content: null, bpKey: null, rows: [] },
+  traceCache: new Map(),
 };
+
+const NONDETERMINISTIC_RE = /\b(?:Random|SecureRandom|ThreadLocalRandom|SplittableRandom|UUID|Math\.random|nanoTime|currentTimeMillis|LocalDate|LocalTime|LocalDateTime|Instant|Clock|ZonedDateTime)\b/;
 
 const els = {
   modeSandbox: document.getElementById('mode-sandbox'),
@@ -369,7 +375,9 @@ function bindEvents() {
 
   els.stepSlider.addEventListener('input', (e) => {
     stopPlayback();
+    state.isScrubbing = true;
     goToStep(Number(e.target.value));
+    state.isScrubbing = false;
   });
 
   els.speedBtns.forEach((btn) => {
@@ -651,6 +659,22 @@ function renderGradeResults(data) {
 async function runDebugger() {
   stopPlayback();
   els.errorBanner.classList.add('hidden');
+
+  const stdinVal = els.stdinTextarea.value;
+  const maxStepsVal = Number(els.maxStepsInput.value || 1500);
+  const canCache = !state.files.some((f) => NONDETERMINISTIC_RE.test(f.content || ''));
+  const cacheKey = canCache
+    ? JSON.stringify({ files: state.files, stdin: stdinVal, maxSteps: maxStepsVal })
+    : null;
+
+  if (cacheKey && state.traceCache.has(cacheKey)) {
+    const cached = state.traceCache.get(cacheKey);
+    state.traceCache.delete(cacheKey);
+    state.traceCache.set(cacheKey, cached);
+    applyTraceResult(cached);
+    return;
+  }
+
   els.runBtn.classList.add('loading');
   els.runBtnText.textContent = 'Tracing...';
 
@@ -660,8 +684,8 @@ async function runDebugger() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         files: state.files,
-        stdin: els.stdinTextarea.value,
-        maxSteps: Number(els.maxStepsInput.value || 1500),
+        stdin: stdinVal,
+        maxSteps: maxStepsVal,
       }),
     });
     const data = await resp.json();
@@ -685,13 +709,15 @@ async function runDebugger() {
       return;
     }
 
-    state.trace = data;
-    state.allocOrigins = buildAllocationOrigins(data);
-    state.stepIdx = 0;
-    state.lastRenderedStepIdx = -1;
-    switchToDebugMode();
-    setupTimeline();
-    renderStep();
+    if (cacheKey) {
+      state.traceCache.set(cacheKey, data);
+      if (state.traceCache.size > 20) {
+        const oldest = state.traceCache.keys().next().value;
+        state.traceCache.delete(oldest);
+      }
+    }
+
+    applyTraceResult(data);
   } catch (err) {
     showErrorBanner({
       errors: [
@@ -707,6 +733,17 @@ async function runDebugger() {
     els.runBtn.classList.remove('loading');
     els.runBtnText.textContent = '▶ Debug';
   }
+}
+
+function applyTraceResult(data) {
+  state.trace = data;
+  state.allocOrigins = buildAllocationOrigins(data);
+  state.stepIdx = 0;
+  state.lastRenderedStepIdx = -1;
+  state.debugCodeCache = { file: null, content: null, bpKey: null, rows: [] };
+  switchToDebugMode();
+  setupTimeline();
+  renderStep();
 }
 
 function showErrorBanner(data) {
@@ -916,9 +953,19 @@ function renderStep() {
 
   state.lastRenderedStepIdx = state.stepIdx;
 
+  if (state.arrowSyncTimer) {
+    clearTimeout(state.arrowSyncTimer);
+    state.arrowSyncTimer = null;
+  }
+
   // Draw arrows immediately (animating newly added pointers) and re-sync coordinates after gentleEnter settles
   requestAnimationFrame(() => drawReferenceArrows(true));
-  setTimeout(() => requestAnimationFrame(() => drawReferenceArrows(false)), 270);
+  if (!state.isScrubbing && (!state.isPlaying || state.playSpeedMs >= 260)) {
+    state.arrowSyncTimer = setTimeout(() => {
+      state.arrowSyncTimer = null;
+      requestAnimationFrame(() => drawReferenceArrows(false));
+    }, 240);
+  }
 }
 
 function findMatchingFile(fileName, sourcePath) {
@@ -956,7 +1003,7 @@ function jumpToLineExecution(fileName, lineNum) {
 function renderDebugCodeView(step = state.trace?.steps[state.stepIdx]) {
   const f = getFile(state.activeFile);
   if (!f) return;
-  const lines = f.content.split('\n');
+
   const activeFileMatch = step && findMatchingFile(step.file, step.sourcePath) === state.activeFile;
   const activeLine = activeFileMatch ? step.line : -1;
 
@@ -964,62 +1011,85 @@ function renderDebugCodeView(step = state.trace?.steps[state.stepIdx]) {
   const inspectedMatch = inspectedFrame && findMatchingFile(inspectedFrame.file, inspectedFrame.file) === state.activeFile;
   const waitingLine = inspectedMatch && state.inspectedFrameIdx !== (step?.frames?.length - 1) ? inspectedFrame.line : -1;
 
-  const frag = document.createDocumentFragment();
-  lines.forEach((rawLine, i) => {
+  const bpSet = state.breakpoints.get(state.activeFile);
+  const bpKey = bpSet && bpSet.size > 0 ? [...bpSet].sort((a, b) => a - b).join(',') : '';
+
+  const cache = state.debugCodeCache;
+  if (cache.file !== state.activeFile || cache.content !== f.content || cache.bpKey !== bpKey) {
+    const lines = f.content.split('\n');
+    const frag = document.createDocumentFragment();
+    const rows = [];
+    const currentFile = state.activeFile;
+
+    lines.forEach((rawLine, i) => {
+      const lineNum = i + 1;
+      const hasBp = Boolean(bpSet && bpSet.has(lineNum));
+
+      const row = document.createElement('div');
+      row.className = 'code-line' + (hasBp ? ' has-bp' : '');
+
+      const gutter = document.createElement('div');
+      gutter.className = 'line-gutter';
+      gutter.title = 'Toggle breakpoint';
+      gutter.addEventListener('click', () => toggleBreakpoint(currentFile, lineNum));
+
+      const dot = document.createElement('span');
+      dot.className = 'bp-dot';
+      gutter.appendChild(dot);
+
+      const ptr = document.createElement('span');
+      ptr.className = 'exec-pointer hidden';
+      gutter.appendChild(ptr);
+
+      const numSpan = document.createElement('span');
+      numSpan.textContent = String(lineNum);
+      gutter.appendChild(numSpan);
+
+      const textSpan = document.createElement('span');
+      textSpan.className = 'line-text';
+      textSpan.innerHTML = highlightJavaLine(rawLine) || ' ';
+      textSpan.title = 'Click to jump to when this line runs';
+      textSpan.addEventListener('click', () => jumpToLineExecution(currentFile, lineNum));
+
+      row.appendChild(gutter);
+      row.appendChild(textSpan);
+      frag.appendChild(row);
+      rows.push({ row, ptr });
+    });
+
+    els.debugCodeView.innerHTML = '';
+    els.debugCodeView.appendChild(frag);
+    state.debugCodeCache = { file: state.activeFile, content: f.content, bpKey, rows };
+  }
+
+  let focusRow = null;
+  const rows = state.debugCodeCache.rows;
+  for (let i = 0; i < rows.length; i++) {
     const lineNum = i + 1;
+    const { row, ptr } = rows[i];
     const isActive = lineNum === activeLine;
     const isWaiting = lineNum === waitingLine;
-    const hasBp = isBreakpointAt(state.activeFile, lineNum);
 
-    const row = document.createElement('div');
-    row.className = 'code-line'
-      + (isActive ? ' active-line' : '')
-      + (isWaiting ? ' waiting-line' : '')
-      + (isActive && step?.kind === 'exception' ? ' exception-line' : '')
-      + (hasBp ? ' has-bp' : '');
-
-    const gutter = document.createElement('div');
-    gutter.className = 'line-gutter';
-    gutter.title = 'Toggle breakpoint';
-    gutter.addEventListener('click', () => toggleBreakpoint(state.activeFile, lineNum));
-
-    const dot = document.createElement('span');
-    dot.className = 'bp-dot';
-    gutter.appendChild(dot);
+    row.classList.toggle('active-line', isActive);
+    row.classList.toggle('waiting-line', isWaiting);
+    row.classList.toggle('exception-line', isActive && step?.kind === 'exception');
 
     if (isActive) {
-      const ptr = document.createElement('span');
-      ptr.className = 'exec-pointer';
       ptr.textContent = step.kind === 'exception' ? '!' : '▶';
-      gutter.appendChild(ptr);
+      ptr.classList.remove('hidden');
+      if (!focusRow) focusRow = row;
     } else if (isWaiting) {
-      const ptr = document.createElement('span');
-      ptr.className = 'exec-pointer';
       ptr.textContent = '⏸';
-      gutter.appendChild(ptr);
+      ptr.classList.remove('hidden');
+      focusRow = row;
+    } else {
+      ptr.classList.add('hidden');
     }
+  }
 
-    const numSpan = document.createElement('span');
-    numSpan.textContent = String(lineNum);
-    gutter.appendChild(numSpan);
-
-    const textSpan = document.createElement('span');
-    textSpan.className = 'line-text';
-    textSpan.innerHTML = highlightJavaLine(rawLine) || ' ';
-    textSpan.title = 'Click to jump to when this line runs';
-    textSpan.addEventListener('click', () => jumpToLineExecution(state.activeFile, lineNum));
-
-    row.appendChild(gutter);
-    row.appendChild(textSpan);
-    frag.appendChild(row);
-  });
-
-  els.debugCodeView.innerHTML = '';
-  els.debugCodeView.appendChild(frag);
-
-  const focusEl = els.debugCodeView.querySelector('.waiting-line') || els.debugCodeView.querySelector('.active-line');
-  if (focusEl) {
-    focusEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (focusRow) {
+    const instant = state.isScrubbing || (state.isPlaying && state.playSpeedMs <= 300);
+    focusRow.scrollIntoView({ block: 'nearest', behavior: instant ? 'auto' : 'smooth' });
   }
 }
 
@@ -1520,7 +1590,7 @@ function extractBinarySearchContext(step) {
   if (!lowVar || !highVar) return null;
 
   const len = seq.obj.elements.length;
-  if (lowVar.val < 0 || lowVar.val > len || highVar.val < -1 || highVar.val >= len) return null;
+  if (lowVar.val < 0 || lowVar.val > len || highVar.val < -1 || highVar.val > len) return null;
 
   const midVar = pickInt(['mid', 'm', 'middle', 'mididx', 'guess']);
   const targetVar = pickVar(['target', 'key', 'search', 'find', 'x', 'val', 'item', 'goal']);

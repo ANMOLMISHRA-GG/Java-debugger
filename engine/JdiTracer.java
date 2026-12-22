@@ -4,11 +4,20 @@ import com.sun.jdi.connect.LaunchingConnector;
 import com.sun.jdi.event.*;
 import com.sun.jdi.request.*;
 
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
+import javax.tools.StandardJavaFileManager;
+import javax.tools.ToolProvider;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * JDI-based execution tracer for Java programs.
@@ -38,6 +47,7 @@ public class JdiTracer {
 
     private final StringBuilder stdoutBuf = new StringBuilder();
     private final StringBuilder stderrBuf = new StringBuilder();
+    private final AtomicLong streamSeq = new AtomicLong(0);
 
     private final List<String> stepJsonList = new ArrayList<>();
     private final Map<Long, List<String>> pendingReturnsByThread = new HashMap<>();
@@ -49,6 +59,8 @@ public class JdiTracer {
     private boolean truncatedByTimeout = false;
     private String fatalRuntimeError = null;
 
+    private Process targetProc;
+
     public JdiTracer(String classpath, String mainClass, int maxSteps, String stdinFile, String outFile) {
         this.classpath = classpath;
         this.mainClass = mainClass;
@@ -58,6 +70,13 @@ public class JdiTracer {
     }
 
     public static void main(String[] args) throws Exception {
+        for (String a : args) {
+            if ("--server".equals(a)) {
+                runServer();
+                return;
+            }
+        }
+
         String cp = ".";
         String mainCls = null;
         int maxSteps = 1500;
@@ -83,15 +102,119 @@ public class JdiTracer {
         tracer.run();
     }
 
+    private static void runServer() throws Exception {
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        // Warm up JDI connector manager once at daemon boot
+        Bootstrap.virtualMachineManager().defaultConnector();
+
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        PrintStream out = new PrintStream(System.out, true, StandardCharsets.UTF_8);
+        Object outLock = new Object();
+        Object compileLock = new Object();
+        ExecutorService pool = Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "tracer-worker");
+            t.setDaemon(true);
+            return t;
+        });
+
+        synchronized (outLock) {
+            out.println("READY");
+            out.flush();
+        }
+
+        String line;
+        while ((line = in.readLine()) != null) {
+            if (line.isBlank()) continue;
+            if (line.equals("QUIT")) break;
+
+            String[] parts = line.split("\t", -1);
+            String cmd = parts[0];
+
+            if ("COMPILE".equals(cmd) && parts.length >= 4) {
+                String reqId = parts[1];
+                String clsDir = parts[2];
+                int count = Integer.parseInt(parts[3]);
+                List<String> filePaths = new ArrayList<>(count);
+                for (int i = 0; i < count; i++) {
+                    String fp = in.readLine();
+                    if (fp != null) filePaths.add(fp);
+                }
+
+                pool.submit(() -> {
+                    int exitCode = 1;
+                    String diagText = "";
+                    try {
+                        if (compiler == null) {
+                            diagText = "System JavaCompiler not available.";
+                        } else {
+                            synchronized (compileLock) {
+                                DiagnosticCollector<JavaFileObject> diags = new DiagnosticCollector<>();
+                                try (StandardJavaFileManager fm = compiler.getStandardFileManager(diags, null, StandardCharsets.UTF_8)) {
+                                    Iterable<? extends JavaFileObject> units = fm.getJavaFileObjectsFromStrings(filePaths);
+                                    List<String> opts = List.of("-g", "-encoding", "UTF-8", "-d", clsDir);
+                                    boolean ok = Boolean.TRUE.equals(compiler.getTask(null, fm, diags, opts, null, units).call());
+                                    exitCode = ok ? 0 : 1;
+                                    StringBuilder dsb = new StringBuilder();
+                                    for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
+                                        if (d.getKind() == Diagnostic.Kind.ERROR || d.getKind() == Diagnostic.Kind.MANDATORY_WARNING) {
+                                            String srcName = d.getSource() != null ? d.getSource().getName() : "Main.java";
+                                            long ln = Math.max(1, d.getLineNumber());
+                                            dsb.append(srcName).append(":").append(ln)
+                                               .append(": error: ").append(d.getMessage(Locale.ENGLISH)).append("\n");
+                                        }
+                                    }
+                                    diagText = dsb.toString();
+                                }
+                            }
+                        }
+                    } catch (Throwable t) {
+                        exitCode = 1;
+                        diagText = t.getClass().getSimpleName() + ": " + t.getMessage();
+                    }
+                    String b64 = Base64.getEncoder().encodeToString(diagText.getBytes(StandardCharsets.UTF_8));
+                    synchronized (outLock) {
+                        out.println("RES\t" + reqId + "\t" + exitCode + "\t" + b64);
+                        out.flush();
+                    }
+                });
+            } else if ("TRACE".equals(cmd) && parts.length >= 7) {
+                String reqId = parts[1];
+                String clsDir = parts[2];
+                String mainCls = parts[3];
+                int mSteps = Integer.parseInt(parts[4]);
+                String sFile = parts[5];
+                String oFile = parts[6];
+
+                pool.submit(() -> {
+                    int exitCode = 0;
+                    String errText = "";
+                    try {
+                        new JdiTracer(clsDir, mainCls, mSteps, sFile, oFile).run();
+                    } catch (Throwable t) {
+                        exitCode = 1;
+                        errText = t.getClass().getSimpleName() + ": " + t.getMessage();
+                    }
+                    String b64 = Base64.getEncoder().encodeToString(errText.getBytes(StandardCharsets.UTF_8));
+                    synchronized (outLock) {
+                        out.println("RES\t" + reqId + "\t" + exitCode + "\t" + b64);
+                        out.flush();
+                    }
+                });
+            }
+        }
+        pool.shutdownNow();
+    }
+
     public void run() throws Exception {
         LaunchingConnector connector = Bootstrap.virtualMachineManager().defaultConnector();
         Map<String, Connector.Argument> env = connector.defaultArguments();
         env.get("main").setValue(mainClass);
-        env.get("options").setValue("-cp \"" + classpath + "\" -Xmx64m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss256k -Djava.net.preferIPv4Stack=true -Dfile.encoding=UTF-8");
+        env.get("options").setValue("-cp \"" + classpath + "\" -Xmx48m -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss256k -Djava.net.preferIPv4Stack=true -Dfile.encoding=UTF-8");
         env.get("suspend").setValue("true");
 
         VirtualMachine vm = connector.launch(env);
         Process proc = vm.process();
+        this.targetProc = proc;
 
         // Feed stdin cleanly then close so Scanner doesn't hang waiting for EOF
         Thread stdinThread = new Thread(() -> {
@@ -113,8 +236,8 @@ public class JdiTracer {
         stdinThread.setDaemon(true);
         stdinThread.start();
 
-        Thread outReader = startStreamReader(proc.getInputStream(), stdoutBuf, "tracer-stdout");
-        Thread errReader = startStreamReader(proc.getErrorStream(), stderrBuf, "tracer-stderr");
+        Thread outReader = startStreamReader(proc.getInputStream(), stdoutBuf, streamSeq, "tracer-stdout");
+        Thread errReader = startStreamReader(proc.getErrorStream(), stderrBuf, streamSeq, "tracer-stderr");
 
         EventRequestManager erm = vm.eventRequestManager();
 
@@ -141,7 +264,28 @@ public class JdiTracer {
                     continue;
                 }
 
-                for (Event event : eventSet) {
+                // Order events carefully if multiple arrive together: helper MethodExit before StepEvent, main Exit last
+                List<MethodExitEvent> helperExits = new ArrayList<>();
+                MethodExitEvent mainExitEvt = null;
+                List<Event> ordered = new ArrayList<>();
+                for (Event ev : eventSet) {
+                    if (ev instanceof MethodExitEvent mee) {
+                        Method m = mee.method();
+                        if (m.name().equals("main") && m.declaringType().name().equals(mainClass)) {
+                            mainExitEvt = mee;
+                        } else {
+                            helperExits.add(mee);
+                        }
+                    } else {
+                        ordered.add(ev);
+                    }
+                }
+                List<Event> finalOrder = new ArrayList<>(helperExits.size() + ordered.size() + 1);
+                finalOrder.addAll(helperExits);
+                finalOrder.addAll(ordered);
+                if (mainExitEvt != null) finalOrder.add(mainExitEvt);
+
+                for (Event event : finalOrder) {
                     if (event instanceof VMStartEvent) {
                         // Continue waiting for mainClass ClassPrepareEvent
                     } else if (event instanceof ClassPrepareEvent cpe) {
@@ -152,7 +296,14 @@ public class JdiTracer {
                         }
                         if (!mainEntered && typeName.equals(mainClass)) {
                             List<Method> mains = refType.methodsByName("main");
+                            List<Method> preferred = new ArrayList<>();
                             for (Method m : mains) {
+                                List<String> argTypes = m.argumentTypeNames();
+                                if (argTypes.isEmpty() || (argTypes.size() == 1 && argTypes.get(0).equals("java.lang.String[]"))) {
+                                    preferred.add(m);
+                                }
+                            }
+                            for (Method m : (preferred.isEmpty() ? mains : preferred)) {
                                 Location loc = m.location();
                                 if (loc != null) {
                                     BreakpointRequest bp = erm.createBreakpointRequest(loc);
@@ -164,7 +315,6 @@ public class JdiTracer {
                     } else if (event instanceof BreakpointEvent bpe) {
                         if (!mainEntered) {
                             mainEntered = true;
-                            // Disable initial entry breakpoints
                             for (BreakpointRequest bp : new ArrayList<>(erm.breakpointRequests())) {
                                 bp.disable();
                                 erm.deleteEventRequest(bp);
@@ -172,8 +322,6 @@ public class JdiTracer {
 
                             ThreadReference thread = bpe.thread();
                             enableSteppingRequests(erm, thread);
-
-                            // Record the very first line of main
                             recordStep(vm, thread, bpe.location(), "step", null, null);
                         }
                     } else if (event instanceof StepEvent se) {
@@ -205,7 +353,6 @@ public class JdiTracer {
                             }
                             if (!mainExited && m.name().equals("main") && m.declaringType().name().equals(mainClass)) {
                                 mainExited = true;
-                                try { Thread.sleep(15); } catch (InterruptedException ignored) {}
                                 recordStep(vm, mee.thread(), loc, "end", null, null);
                             }
                         }
@@ -340,13 +487,20 @@ public class JdiTracer {
         return fallback;
     }
 
+    private void awaitOutputIfNeeded(boolean isEnd) {
+        long initialSeq = streamSeq.get();
+        int maxChecks = isEnd ? 8 : 2;
+        for (int i = 0; i < maxChecks; i++) {
+            if (streamSeq.get() != initialSeq) {
+                return;
+            }
+            LockSupport.parkNanos(150_000L);
+        }
+    }
+
     private void recordStep(VirtualMachine vm, ThreadReference thread, Location loc,
                             String kind, String exceptionJson, String extraNote) {
-        // Give stdout/stderr pipe reader thread a tiny moment to drain
-        try {
-            Thread.sleep(0, 350_000);
-        } catch (InterruptedException ignored) {
-        }
+        awaitOutputIfNeeded("end".equals(kind));
 
         String stepOut = drainBuffer(stdoutBuf);
         String stepErr = drainBuffer(stderrBuf);
@@ -641,9 +795,27 @@ public class JdiTracer {
         }
         if (fullType.equals("java.lang.StringBuilder") || fullType.equals("java.lang.StringBuffer")) {
             Field countF = rt.fieldByName("count");
+            Field valueF = rt.fieldByName("value");
+            Field coderF = rt.fieldByName("coder");
             int cnt = countF != null ? ((IntegerValue) obj.getValue(countF)).value() : 0;
+            String preview = "";
+            if (cnt > 0 && valueF != null && obj.getValue(valueF) instanceof ArrayReference byteArr) {
+                byte coder = coderF != null ? ((ByteValue) obj.getValue(coderF)).value() : 0;
+                int maxBytes = Math.min(byteArr.length(), (coder == 0 ? MAX_STRING_LEN : MAX_STRING_LEN * 2));
+                int lenBytes = Math.min(maxBytes, coder == 0 ? cnt : cnt * 2);
+                List<Value> bVals = byteArr.getValues(0, lenBytes);
+                byte[] raw = new byte[lenBytes];
+                for (int bi = 0; bi < lenBytes; bi++) {
+                    raw[bi] = ((ByteValue) bVals.get(bi)).value();
+                }
+                preview = coder == 0
+                    ? new String(raw, StandardCharsets.ISO_8859_1)
+                    : new String(raw, StandardCharsets.UTF_16LE);
+                if (cnt > MAX_STRING_LEN) preview += "...";
+            }
             return "{\"id\":" + id + ",\"kind\":\"object\",\"type\":" + jsonStr(shortType(fullType)) + ",\"fullType\":" + jsonStr(fullType)
-                + ",\"fields\":[{\"name\":\"length\",\"type\":\"int\",\"value\":{\"kind\":\"primitive\",\"type\":\"int\",\"display\":" + jsonStr(String.valueOf(cnt)) + "}}]}";
+                + ",\"fields\":[{\"name\":\"text\",\"type\":\"String\",\"value\":{\"kind\":\"primitive\",\"type\":\"String\",\"display\":" + jsonStr("\"" + preview + "\"") + "}},"
+                + "{\"name\":\"length\",\"type\":\"int\",\"value\":{\"kind\":\"primitive\",\"type\":\"int\",\"display\":" + jsonStr(String.valueOf(cnt)) + "}}]}";
         }
 
         // Standard object with fields
@@ -919,11 +1091,68 @@ public class JdiTracer {
                         + ",\"truncated\":" + (arr.length() > lim) + ",\"elements\":[" + String.join(",", items) + "]}";
                 } else if (e0F != null) {
                     Value e0 = obj.getValue(e0F);
-                    if (e0 != null) items.add(encodeValueAndEnqueue(e0, heapQueue, order));
+                    if (e0 != null && !isImmutableEmptySentinel(e0)) items.add(encodeValueAndEnqueue(e0, heapQueue, order));
                     Value e1 = e1F != null ? obj.getValue(e1F) : null;
-                    if (e1 != null) items.add(encodeValueAndEnqueue(e1, heapQueue, order));
+                    if (e1 != null && !isImmutableEmptySentinel(e1)) items.add(encodeValueAndEnqueue(e1, heapQueue, order));
                     return "{\"id\":" + obj.uniqueID() + ",\"kind\":\"list\",\"type\":\"List.of\",\"length\":" + items.size()
                         + ",\"truncated\":false,\"elements\":[" + String.join(",", items) + "]}";
+                }
+            }
+
+            if (fullType.startsWith("java.util.ImmutableCollections$Set")) {
+                Field e0F = obj.referenceType().fieldByName("e0");
+                Field e1F = obj.referenceType().fieldByName("e1");
+                Field elemsF = obj.referenceType().fieldByName("elements");
+                List<String> items = new ArrayList<>();
+                if (elemsF != null && obj.getValue(elemsF) instanceof ArrayReference arr) {
+                    for (Value v : arr.getValues()) {
+                        if (v != null && !isImmutableEmptySentinel(v)) {
+                            items.add(encodeValueAndEnqueue(v, heapQueue, order));
+                            if (items.size() >= MAX_COLLECTION_ITEMS) break;
+                        }
+                    }
+                    Field sizeF = obj.referenceType().fieldByName("size");
+                    int size = sizeF != null ? ((IntegerValue) obj.getValue(sizeF)).value() : items.size();
+                    return "{\"id\":" + obj.uniqueID() + ",\"kind\":\"set\",\"type\":\"Set.of\",\"length\":" + size
+                        + ",\"truncated\":" + (size > items.size()) + ",\"elements\":[" + String.join(",", items) + "]}";
+                } else if (e0F != null) {
+                    Value e0 = obj.getValue(e0F);
+                    if (e0 != null && !isImmutableEmptySentinel(e0)) items.add(encodeValueAndEnqueue(e0, heapQueue, order));
+                    Value e1 = e1F != null ? obj.getValue(e1F) : null;
+                    if (e1 != null && !isImmutableEmptySentinel(e1)) items.add(encodeValueAndEnqueue(e1, heapQueue, order));
+                    return "{\"id\":" + obj.uniqueID() + ",\"kind\":\"set\",\"type\":\"Set.of\",\"length\":" + items.size()
+                        + ",\"truncated\":false,\"elements\":[" + String.join(",", items) + "]}";
+                }
+            }
+
+            if (fullType.startsWith("java.util.ImmutableCollections$Map")) {
+                Field k0F = obj.referenceType().fieldByName("k0");
+                Field v0F = obj.referenceType().fieldByName("v0");
+                Field tableF = obj.referenceType().fieldByName("table");
+                List<String> entries = new ArrayList<>();
+                if (k0F != null && v0F != null) {
+                    Value k0 = obj.getValue(k0F);
+                    Value v0 = obj.getValue(v0F);
+                    if (k0 != null) {
+                        entries.add("{\"key\":" + encodeValueAndEnqueue(k0, heapQueue, order)
+                            + ",\"value\":" + encodeValueAndEnqueue(v0, heapQueue, order) + "}");
+                    }
+                    return "{\"id\":" + obj.uniqueID() + ",\"kind\":\"map\",\"type\":\"Map.of\",\"length\":" + entries.size()
+                        + ",\"truncated\":false,\"entries\":[" + String.join(",", entries) + "]}";
+                } else if (tableF != null && obj.getValue(tableF) instanceof ArrayReference table) {
+                    List<Value> tv = table.getValues();
+                    for (int ti = 0; ti + 1 < tv.size() && entries.size() < MAX_COLLECTION_ITEMS; ti += 2) {
+                        Value k = tv.get(ti);
+                        Value v = tv.get(ti + 1);
+                        if (k != null && !isImmutableEmptySentinel(k)) {
+                            entries.add("{\"key\":" + encodeValueAndEnqueue(k, heapQueue, order)
+                                + ",\"value\":" + encodeValueAndEnqueue(v, heapQueue, order) + "}");
+                        }
+                    }
+                    Field sizeF = obj.referenceType().fieldByName("size");
+                    int size = sizeF != null ? ((IntegerValue) obj.getValue(sizeF)).value() : entries.size();
+                    return "{\"id\":" + obj.uniqueID() + ",\"kind\":\"map\",\"type\":\"Map.of\",\"length\":" + size
+                        + ",\"truncated\":" + (size > entries.size()) + ",\"entries\":[" + String.join(",", entries) + "]}";
                 }
             }
         } catch (Exception ignored) {
@@ -1065,19 +1294,25 @@ public class JdiTracer {
         return name;
     }
 
-    private Thread startStreamReader(InputStream is, StringBuilder target, String name) {
+    private static boolean isImmutableEmptySentinel(Value v) {
+        return v instanceof ObjectReference ref && "java.lang.Object".equals(ref.referenceType().name());
+    }
+
+    private Thread startStreamReader(InputStream is, StringBuilder target, AtomicLong seq, String name) {
         Thread t = new Thread(() -> {
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            try (InputStreamReader reader = new InputStreamReader(is, StandardCharsets.UTF_8)) {
                 char[] buf = new char[1024];
                 int n;
-                while ((n = br.read(buf)) != -1) {
+                while ((n = reader.read(buf)) != -1) {
                     synchronized (target) {
                         target.append(buf, 0, n);
                     }
+                    seq.incrementAndGet();
                 }
             } catch (IOException ignored) {
             }
         }, name);
+        t.setPriority(Math.min(Thread.MAX_PRIORITY, Thread.NORM_PRIORITY + 2));
         t.setDaemon(true);
         t.start();
         return t;

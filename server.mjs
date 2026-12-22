@@ -1,8 +1,9 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, statSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { LESSON_TESTS } from './server/lessonTests.mjs';
@@ -110,6 +111,191 @@ async function ensureTracerCompiled() {
   return activeEngineBuild;
 }
 
+// Persistent warm JVM worker for ultra-fast in-process javac compilation and warm JDI launching
+class JavaEngineDaemon {
+  constructor() {
+    this.proc = null;
+    this.ready = false;
+    this.bootPromise = null;
+    this.reqSeq = 0;
+    this.pending = new Map();
+    this.stdoutBuf = '';
+  }
+
+  async ensureReady() {
+    if (this.proc && this.ready && !this.proc.killed) return true;
+    if (this.bootPromise) return this.bootPromise;
+
+    this.bootPromise = (async () => {
+      try {
+        const tracerCp = await ensureTracerCompiled();
+        const child = spawn(
+          resolveJavaBin('java'),
+          [
+            '-Xmx96m',
+            '-XX:+UseSerialGC',
+            '-XX:TieredStopAtLevel=1',
+            '-Xss256k',
+            '-Djava.net.preferIPv4Stack=true',
+            '-Dfile.encoding=UTF-8',
+            '-cp',
+            tracerCp,
+            'JdiTracer',
+            '--server',
+          ],
+          { cwd: __dirname, stdio: ['pipe', 'pipe', 'pipe'] }
+        );
+        this.proc = child;
+        this.stdoutBuf = '';
+        this.ready = false;
+
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Engine daemon boot timeout')), 8000);
+          const onData = (chunk) => {
+            this.stdoutBuf += chunk.toString('utf8');
+            const nl = this.stdoutBuf.indexOf('\n');
+            if (nl >= 0) {
+              const firstLine = this.stdoutBuf.slice(0, nl).trim();
+              this.stdoutBuf = this.stdoutBuf.slice(nl + 1);
+              if (firstLine === 'READY') {
+                clearTimeout(timer);
+                child.stdout.off('data', onData);
+                this.ready = true;
+                this.attachStreams(child);
+                resolve();
+              }
+            }
+          };
+          child.stdout.on('data', onData);
+          child.once('error', (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+          child.once('close', () => {
+            clearTimeout(timer);
+            reject(new Error('Engine daemon exited during boot'));
+          });
+        });
+
+        return true;
+      } catch {
+        this.teardown(new Error('Warm engine unavailable'));
+        return false;
+      } finally {
+        this.bootPromise = null;
+      }
+    })();
+
+    return this.bootPromise;
+  }
+
+  attachStreams(child) {
+    child.stdout.on('data', (chunk) => {
+      this.stdoutBuf += chunk.toString('utf8');
+      let nl;
+      while ((nl = this.stdoutBuf.indexOf('\n')) >= 0) {
+        const line = this.stdoutBuf.slice(0, nl).replace(/\r$/, '');
+        this.stdoutBuf = this.stdoutBuf.slice(nl + 1);
+        if (!line.startsWith('RES\t')) continue;
+        const parts = line.split('\t');
+        const reqId = parts[1];
+        const code = Number(parts[2] ?? 1);
+        const text = parts[3] ? Buffer.from(parts[3], 'base64').toString('utf8') : '';
+        const entry = this.pending.get(reqId);
+        if (entry) {
+          this.pending.delete(reqId);
+          clearTimeout(entry.timer);
+          entry.resolve({ code, stderr: text, timedOut: false });
+        }
+      }
+    });
+
+    child.on('close', () => {
+      this.teardown(new Error('Engine daemon stopped'));
+    });
+    child.on('error', (err) => {
+      this.teardown(err);
+    });
+  }
+
+  teardown(err) {
+    this.ready = false;
+    const p = this.proc;
+    this.proc = null;
+    if (p && !p.killed) {
+      try { p.kill('SIGKILL'); } catch {}
+    }
+    for (const [id, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.resolve({ code: -1, stderr: err?.message || 'Daemon terminated', timedOut: false });
+      this.pending.delete(id);
+    }
+  }
+
+  async send(header, extraLines = [], timeoutMs = 20000) {
+    const ok = await this.ensureReady();
+    if (!ok || !this.proc || !this.proc.stdin.writable) {
+      return null;
+    }
+
+    const reqId = String(++this.reqSeq);
+    const payload = [header.replace('__ID__', reqId), ...extraLines].join('\n') + '\n';
+
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(reqId);
+        // Reset daemon if a worker stalled beyond timeout
+        this.teardown(new Error('Engine request timed out'));
+        resolve({ code: -1, stderr: 'Timed out', timedOut: true });
+      }, timeoutMs);
+
+      this.pending.set(reqId, { resolve, timer });
+      try {
+        this.proc.stdin.write(payload, 'utf8');
+      } catch {
+        clearTimeout(timer);
+        this.pending.delete(reqId);
+        this.teardown(new Error('Engine pipe write error'));
+        resolve(null);
+      }
+    });
+  }
+}
+
+const engineDaemon = new JavaEngineDaemon();
+
+// Bounded LRU caches for deterministic compilation & deterministic debug traces
+const COMPILE_CACHE = new Map();
+const MAX_COMPILE_CACHE = 24;
+const TRACE_CACHE = new Map();
+const MAX_TRACE_CACHE = 48;
+const NONDETERMINISTIC_RE = /\b(?:Random|SecureRandom|ThreadLocalRandom|SplittableRandom|UUID|Math\.random|nanoTime|currentTimeMillis|LocalDate|LocalTime|LocalDateTime|Instant|Clock|ZonedDateTime)\b/;
+
+function getLru(map, key) {
+  if (!map.has(key)) return undefined;
+  const val = map.get(key);
+  map.delete(key);
+  map.set(key, val);
+  return val;
+}
+
+function setLru(map, key, val, maxEntries, onEvict) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  while (map.size > maxEntries) {
+    const oldestKey = map.keys().next().value;
+    const evicted = map.get(oldestKey);
+    map.delete(oldestKey);
+    if (onEvict) onEvict(evicted);
+  }
+}
+
+process.on('exit', () => {
+  for (const entry of COMPILE_CACHE.values()) {
+    try { rmSync(entry.workDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
 function sanitizeRelPath(name) {
   const cleaned = String(name || 'Main.java')
     .replaceAll('\\', '/')
@@ -158,7 +344,7 @@ function findEnclosingMainClass(src) {
   if (!mainMatch) return null;
   const mainPos = mainMatch.index;
 
-  const tokenRe = /\bclass\s+([A-Za-z_$][\w$]*)|([{}])/g;
+  const tokenRe = /\b(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)|([{}])/g;
   const classStack = [];
   let pendingClass = null;
   let depth = 0;
@@ -272,7 +458,23 @@ async function readJsonBody(req, res) {
   }
 }
 
-async function compileUserFiles(workDir, inputFiles, requestedMainClass) {
+async function compileUserFiles(inputFiles, requestedMainClass) {
+  const normalizedMeta = inputFiles.map((f) => ({
+    name: sanitizeRelPath(f.name),
+    content: String(f.content || ''),
+  }));
+  const compileHash = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ files: normalizedMeta, mainClass: requestedMainClass || '' }))
+    .digest('hex')
+    .slice(0, 24);
+
+  const cached = getLru(COMPILE_CACHE, compileHash);
+  if (cached && existsSync(cached.clsDir)) {
+    return { ok: true, ...cached, compileHash };
+  }
+
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'philosopher-cls-'));
   const srcDir = path.join(workDir, 'src');
   const clsDir = path.join(workDir, 'classes');
   await fs.mkdir(srcDir, { recursive: true });
@@ -283,9 +485,9 @@ async function compileUserFiles(workDir, inputFiles, requestedMainClass) {
   const diskToTabName = new Map();
   const usedDiskPaths = new Set();
 
-  for (const f of inputFiles) {
-    const tabRel = sanitizeRelPath(f.name);
-    const content = String(f.content || '');
+  for (const f of normalizedMeta) {
+    const tabRel = f.name;
+    const content = f.content;
     let diskRel = tabRel;
 
     const pubMatch = content.match(/\bpublic\s+(?:final\s+|abstract\s+)?(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)/);
@@ -310,13 +512,22 @@ async function compileUserFiles(workDir, inputFiles, requestedMainClass) {
     javaFilePaths.push(fullPath);
   }
 
-  const compileRes = await runProcess(
-    resolveJavaBin('javac'),
-    ['-J-Xmx128m', '-J-XX:TieredStopAtLevel=1', '-g', '-encoding', 'UTF-8', '-d', clsDir, ...javaFilePaths],
-    { cwd: srcDir, timeoutMs: 20000 }
+  // Prefer warm resident JavaCompiler (~10-25ms), fall back to javac CLI if unavailable
+  let compileRes = await engineDaemon.send(
+    `COMPILE\t__ID__\t${clsDir}\t${javaFilePaths.length}`,
+    javaFilePaths,
+    20000
   );
+  if (!compileRes || compileRes.code === -1) {
+    compileRes = await runProcess(
+      resolveJavaBin('javac'),
+      ['-J-Xmx128m', '-J-XX:TieredStopAtLevel=1', '-g', '-encoding', 'UTF-8', '-d', clsDir, ...javaFilePaths],
+      { cwd: srcDir, timeoutMs: 20000 }
+    );
+  }
 
   if (compileRes.code !== 0) {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
     const parsedErrors = parseJavacErrors(compileRes.stderr, workDir).map((err) => ({
       ...err,
       file: diskToTabName.get(err.file) || err.file,
@@ -338,6 +549,7 @@ async function compileUserFiles(workDir, inputFiles, requestedMainClass) {
     : candidates[0]?.className;
 
   if (!mainClass) {
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
     return {
       ok: false,
       failure: {
@@ -357,7 +569,11 @@ async function compileUserFiles(workDir, inputFiles, requestedMainClass) {
     };
   }
 
-  return { ok: true, srcDir, clsDir, mainClass, normalizedFiles, diskToTabName };
+  const compiledObj = { workDir, srcDir, clsDir, mainClass, normalizedFiles, diskToTabName };
+  setLru(COMPILE_CACHE, compileHash, compiledObj, MAX_COMPILE_CACHE, (evicted) => {
+    fs.rm(evicted.workDir, { recursive: true, force: true }).catch(() => {});
+  });
+  return { ok: true, ...compiledObj, compileHash };
 }
 
 async function handleDebugRequest(req, res) {
@@ -374,12 +590,29 @@ async function handleDebugRequest(req, res) {
   const maxSteps = Math.max(50, Math.min(5000, Number(payload.maxSteps || 1500)));
   const stdinText = typeof payload.stdin === 'string' ? payload.stdin : '';
 
-  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'philosopher-'));
-  const stdinFile = path.join(workDir, 'stdin.txt');
-  const traceFile = path.join(workDir, 'trace.json');
+  const canCacheTrace = !inputFiles.some((f) => NONDETERMINISTIC_RE.test(String(f.content || '')));
+  const traceKey = canCacheTrace
+    ? crypto
+        .createHash('sha256')
+        .update(JSON.stringify({ files: inputFiles, mainClass: payload.mainClass || '', stdin: stdinText, maxSteps }))
+        .digest('hex')
+    : null;
+
+  if (traceKey) {
+    const cachedTraceJson = getLru(TRACE_CACHE, traceKey);
+    if (cachedTraceJson) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(cachedTraceJson);
+      return;
+    }
+  }
+
+  const runDir = await fs.mkdtemp(path.join(os.tmpdir(), 'philosopher-run-'));
+  const stdinFile = path.join(runDir, 'stdin.txt');
+  const traceFile = path.join(runDir, 'trace.json');
 
   try {
-    const compiled = await compileUserFiles(workDir, inputFiles, payload.mainClass);
+    const compiled = await compileUserFiles(inputFiles, payload.mainClass);
     if (!compiled.ok) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(compiled.failure));
@@ -389,32 +622,40 @@ async function handleDebugRequest(req, res) {
     await fs.writeFile(stdinFile, stdinText, 'utf8');
     const { clsDir, mainClass, normalizedFiles, diskToTabName } = compiled;
 
-    // 3. Run JdiTracer
-    const tracerCp = await ensureTracerCompiled();
-    const traceRes = await runProcess(
-      resolveJavaBin('java'),
-      [
-        '-Xmx64m',
-        '-XX:+UseSerialGC',
-        '-XX:TieredStopAtLevel=1',
-        '-Xss256k',
-        '-Djava.net.preferIPv4Stack=true',
-        '-cp',
-        tracerCp,
-        'JdiTracer',
-        '--cp',
-        clsDir,
-        '--main',
-        mainClass,
-        '--max-steps',
-        String(maxSteps),
-        '--stdin-file',
-        stdinFile,
-        '--out',
-        traceFile,
-      ],
-      { cwd: workDir, timeoutMs: 25000 }
+    // Prefer warm resident JdiTracer daemon; fall back to CLI subprocess if needed
+    let traceRes = await engineDaemon.send(
+      `TRACE\t__ID__\t${clsDir}\t${mainClass}\t${maxSteps}\t${stdinFile}\t${traceFile}`,
+      [],
+      25000
     );
+
+    if (!traceRes || !existsSync(traceFile)) {
+      const tracerCp = await ensureTracerCompiled();
+      traceRes = await runProcess(
+        resolveJavaBin('java'),
+        [
+          '-Xmx64m',
+          '-XX:+UseSerialGC',
+          '-XX:TieredStopAtLevel=1',
+          '-Xss256k',
+          '-Djava.net.preferIPv4Stack=true',
+          '-cp',
+          tracerCp,
+          'JdiTracer',
+          '--cp',
+          clsDir,
+          '--main',
+          mainClass,
+          '--max-steps',
+          String(maxSteps),
+          '--stdin-file',
+          stdinFile,
+          '--out',
+          traceFile,
+        ],
+        { cwd: runDir, timeoutMs: 25000 }
+      );
+    }
 
     if (!existsSync(traceFile)) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -440,13 +681,17 @@ async function handleDebugRequest(req, res) {
     const traceRaw = await fs.readFile(traceFile, 'utf8');
     const traceObj = JSON.parse(traceRaw);
     traceObj.fileMap = Object.fromEntries(diskToTabName);
+    const bodyJson = JSON.stringify(traceObj);
+    if (traceKey && traceObj.ok) {
+      setLru(TRACE_CACHE, traceKey, bodyJson, MAX_TRACE_CACHE);
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(traceObj));
+    res.end(bodyJson);
   } catch (err) {
     res.writeHead(500, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: false, error: err.message }));
   } finally {
-    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(runDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -478,9 +723,8 @@ async function handleGradeRequest(req, res) {
     return;
   }
 
-  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'philosopher-grade-'));
   try {
-    const compiled = await compileUserFiles(workDir, inputFiles, payload.mainClass);
+    const compiled = await compileUserFiles(inputFiles, payload.mainClass);
     if (!compiled.ok) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(compiled.failure));
@@ -488,31 +732,31 @@ async function handleGradeRequest(req, res) {
     }
 
     const { clsDir, mainClass } = compiled;
-    const results = [];
-    for (let i = 0; i < tests.length; i++) {
-      const t = tests[i];
-      const runRes = await runProcess(
-        resolveJavaBin('java'),
-        ['-cp', clsDir, '-Xmx64m', '-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1', '-Xss256k', '-Dfile.encoding=UTF-8', mainClass],
-        { cwd: workDir, stdinText: t.stdin || '', timeoutMs: 5000 }
-      );
+    const results = await Promise.all(
+      tests.map(async (t, i) => {
+        const runRes = await runProcess(
+          resolveJavaBin('java'),
+          ['-cp', clsDir, '-Xmx48m', '-XX:+UseSerialGC', '-XX:TieredStopAtLevel=1', '-Xss256k', '-Dfile.encoding=UTF-8', mainClass],
+          { cwd: clsDir, stdinText: t.stdin || '', timeoutMs: 5000 }
+        );
 
-      const actual = normalizeOutput(runRes.stdout);
-      const expected = normalizeOutput(t.expected);
-      const passed = !runRes.timedOut && runRes.code === 0 && actual === expected;
+        const actual = normalizeOutput(runRes.stdout);
+        const expected = normalizeOutput(t.expected);
+        const passed = !runRes.timedOut && runRes.code === 0 && actual === expected;
 
-      results.push({
-        index: i,
-        label: t.label,
-        hidden: Boolean(t.hidden),
-        passed,
-        timedOut: runRes.timedOut,
-        stdin: t.hidden ? null : t.stdin,
-        expected: t.hidden ? null : expected,
-        actual: t.hidden && !passed ? actual : actual,
-        stderr: runRes.stderr.trim(),
-      });
-    }
+        return {
+          index: i,
+          label: t.label,
+          hidden: Boolean(t.hidden),
+          passed,
+          timedOut: runRes.timedOut,
+          stdin: t.hidden ? null : t.stdin,
+          expected: t.hidden ? null : expected,
+          actual,
+          stderr: runRes.stderr.trim(),
+        };
+      })
+    );
 
     const passedCount = results.filter((r) => r.passed).length;
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -529,8 +773,6 @@ async function handleGradeRequest(req, res) {
   } catch (err) {
     res.writeHead(500, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: false, error: err.message }));
-  } finally {
-    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -578,6 +820,7 @@ const server = http.createServer(async (req, res) => {
         javaBin: resolveJavaBin('java'),
         javacBin: resolveJavaBin('javac'),
         tracerReady,
+        engineWarm: engineDaemon.ready,
       })
     );
     return;
@@ -605,4 +848,6 @@ const server = http.createServer(async (req, res) => {
 await ensureTracerCompiled();
 server.listen(PORT, HOST, () => {
   console.log(`Philosopher Visual Java Debugger running at http://${HOST}:${PORT}`);
+  // Pre-warm Java compiler + JDI daemon right after listening so the very first user run is fast
+  engineDaemon.ensureReady().catch(() => {});
 });
