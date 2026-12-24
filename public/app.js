@@ -523,7 +523,7 @@ function bindEvents() {
 
   window.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
+      e.prevethntDefault();
       openSearchModal();
       return;
     }
@@ -1638,7 +1638,7 @@ function renderStackFrames(prev, curr, animateTransitions = false) {
   els.stackContainer.appendChild(frag);
 }
 
-const OBJECT_PALETTE = ['#ff5a1f', '#059669', '#d97706', '#e11d48', '#0284c7', '#0d9488'];
+const OBJECT_PALETTE = ['#4f46e5', '#059669', '#d97706', '#e11d48', '#0284c7', '#0d9488'];
 
 function getObjectColorInfo(id) {
   const key = String(id);
@@ -2096,10 +2096,13 @@ function createVarBox(lv, prevVal, frameZone = 'Stack Frame') {
   const box = document.createElement('div');
   box.className = `var-box ${getTypeColorClass(val, lv.type)}${prevVal ? ' changed' : ''}`;
 
-  const meta = document.createElement('div');
-  meta.className = 'var-meta';
-  meta.innerHTML = `<span class="var-name">${escapeHtml(lv.name)}</span><span>${escapeHtml(lv.type)}</span>`;
-  box.appendChild(meta);
+  const left = document.createElement('div');
+  left.className = 'var-left';
+  left.innerHTML = `<span class="var-name">${escapeHtml(lv.name)}</span><span class="var-type-tag">${escapeHtml(lv.type)}</span>`;
+  box.appendChild(left);
+
+  const right = document.createElement('div');
+  right.className = 'var-right';
 
   const valDiv = document.createElement('div');
   valDiv.className = 'var-val';
@@ -2116,24 +2119,22 @@ function createVarBox(lv, prevVal, frameZone = 'Stack Frame') {
     anchor.addEventListener('mouseleave', () => highlightHeapTarget(val.id, false));
     valDiv.appendChild(anchor);
     box.style.setProperty('--ref-color', cInfo.color);
-    box.title = `Variable in ${frameZone} → points to Heap #${val.id}`;
   } else if (val?.kind === 'string' && val.id != null) {
     valDiv.textContent = formatValueShort(val);
     box.addEventListener('mouseenter', () => highlightStringTarget(val.id, true));
     box.addEventListener('mouseleave', () => highlightStringTarget(val.id, false));
-    box.title = `Variable in ${frameZone} → String Pool #${val.id}`;
   } else {
     valDiv.textContent = formatValueShort(val);
-    box.title = `Stored directly in ${frameZone}`;
   }
-  box.appendChild(valDiv);
+  right.appendChild(valDiv);
 
   if (prevVal) {
-    const diff = document.createElement('div');
+    const diff = document.createElement('span');
     diff.className = 'var-diff';
     diff.textContent = `was ${formatValueShort(prevVal)}`;
-    box.appendChild(diff);
+    right.appendChild(diff);
   }
+  box.appendChild(right);
   return box;
 }
 
@@ -2759,8 +2760,10 @@ function applyPanelZoom(panel) {
     els.dockVarsWrap.style.zoom = zStr;
   }
 
-  document.querySelectorAll(`.panel-zoom[data-panel="${panel}"] .pz-val`).forEach((btn) => {
-    btn.textContent = `${Math.round(z * 100)}%`;
+  document.querySelectorAll(`.panel-zoom[data-panel="${panel}"]`).forEach((wrap) => {
+    wrap.classList.toggle('is-zoomed', Math.abs(z - 1) > 0.01);
+    const valBtn = wrap.querySelector('.pz-val');
+    if (valBtn) valBtn.textContent = `${Math.round(z * 100)}%`;
   });
 }
 
