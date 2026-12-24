@@ -4,225 +4,360 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Philosopher — Visual Java Debugger</title>
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <!-- Clean Single-Line Top Bar -->
   <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark" aria-hidden="true">φ</div>
-      <h1>Philosopher</h1>
-    </div>
-
-    <div class="topbar-controls">
-      <div class="theme-toggle" role="group" aria-label="Workspace mode">
-        <button id="mode-sandbox" class="theme-btn active" data-wmode="sandbox">Sandbox</button>
-        <button id="mode-lessons" class="theme-btn" data-wmode="lessons">Lessons <span id="lessons-progress-pill" class="progress-pill">0/7</span></button>
+    <button id="brand-btn" class="brand" type="button" title="Philosopher Logo Meaning — Click to view Guide">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 40 40" width="28" height="28" fill="none">
+          <defs>
+            <linearGradient id="brand-grad" x1="4" y1="4" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#1a1a1d"/>
+              <stop offset="100%" stop-color="#2b2b30"/>
+            </linearGradient>
+            <linearGradient id="brand-spark" x1="16" y1="4" x2="24" y2="12" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#ff8a3d"/>
+              <stop offset="100%" stop-color="#ff5a1f"/>
+            </linearGradient>
+          </defs>
+          <rect x="1.5" y="1.5" width="37" height="37" rx="10.5" fill="url(#brand-grad)" stroke="#383840" stroke-width="1"/>
+          <path d="M10.5 13.5 C8.5 13.5 8.5 16 8.5 18 C8.5 19.5 7 20 6 20.5 C7 21 8.5 21.5 8.5 23 C8.5 25 8.5 27.5 10.5 27.5" stroke="rgba(250,247,242,0.72)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M29.5 13.5 C31.5 13.5 31.5 16 31.5 18 C31.5 19.5 33 20 34 20.5 C33 21 31.5 21.5 31.5 23 C31.5 25 31.5 27.5 29.5 27.5" stroke="rgba(250,247,242,0.72)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="20" cy="21" r="7" stroke="#faf7f2" stroke-width="2.5"/>
+          <line x1="20" y1="10.5" x2="20" y2="31.5" stroke="#ff5a1f" stroke-width="2.5" stroke-linecap="round"/>
+          <path d="M17.5 30 L20 33.2 L22.5 30" stroke="#ff5a1f" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M20 4.8 L21.2 7.6 L24 8.8 L21.2 10 L20 12.8 L18.8 10 L16 8.8 L18.8 7.6 Z" fill="url(#brand-spark)"/>
+        </svg>
       </div>
+      <div class="brand-copy">
+        <h1>Philosopher</h1>
+      </div>
+    </button>
 
+    <div class="topbar-center">
+      <div class="mode-switch" role="group" aria-label="Workspace mode">
+        <button id="mode-sandbox" class="mode-btn active" type="button">Sandbox</button>
+        <button id="mode-lessons" class="mode-btn" type="button">Lessons <span id="lessons-progress-pill" class="progress-pill">0/7</span></button>
+      </div>
       <select id="example-select" class="select-clean" aria-label="Choose a Java example"></select>
       <select id="lesson-select" class="select-clean hidden" aria-label="Choose a Java lesson"></select>
+    </div>
 
-      <button id="guide-btn" class="mini-btn" title="What do Stack, Heap, and Variables mean?">? Guide</button>
-
-      <div class="theme-toggle" role="group" aria-label="Theme">
-        <button id="theme-light" class="theme-btn active" data-theme="light">Light</button>
-        <button id="theme-dark" class="theme-btn" data-theme="dark">Dark</button>
+    <div class="topbar-right">
+      <div id="status-pill" class="status-pill is-ready">
+        <span class="status-dot"></span>
+        <span id="status-text">Ready</span>
       </div>
-
-      <button id="grade-btn" class="btn-grade hidden" title="Run automated lesson tests">✓ Check</button>
-      <button id="run-btn" class="btn-primary" title="Compile, trace & animate (Cmd/Ctrl + Enter)">
-        <span id="run-btn-text">▶ Debug</span>
+      <button id="guide-btn" class="pill-btn" type="button" title="Java Memory &amp; Logo Guide">Guide</button>
+      <button id="theme-toggle" class="icon-btn" type="button" title="Toggle Light / Dark theme" aria-label="Toggle theme">
+        <span id="theme-icon">☾</span>
       </button>
     </div>
   </header>
 
-  <!-- Playback Bar -->
-  <section id="playback-deck" class="playback-deck hidden">
-    <div class="deck-buttons">
-      <button id="btn-first" class="ctrl-btn" title="Start (Home)">⏮</button>
-      <button id="btn-back" class="ctrl-btn" title="Step Back (Left Arrow)">◀ Back</button>
-      <button id="btn-play" class="ctrl-btn ctrl-play" title="Play / Pause (Space)">▶ Play</button>
-      <button id="btn-into" class="ctrl-btn" title="Step Into next line (Right Arrow)">Step ⤵</button>
-      <button id="btn-over" class="ctrl-btn" title="Step Over method call">Over ↷</button>
-      <button id="btn-out" class="ctrl-btn" title="Step Out of method">Out ⤴</button>
-      <button id="btn-bp" class="ctrl-btn hidden" title="Jump to Breakpoint">● Breakpoint</button>
-      <button id="btn-last" class="ctrl-btn" title="End (End)">⏭</button>
-    </div>
+  <!-- Minimalist Essential Controls Strip -->
+  <section class="action-bar">
+    <div class="action-left">
+      <button id="run-btn" class="btn-run" type="button" title="Run &amp; Visualize (Cmd/Ctrl + Enter)">
+        <span class="btn-play-tri" aria-hidden="true">▶</span>
+        <span id="run-btn-text">Run</span>
+      </button>
 
-    <div class="deck-timeline">
-      <div class="speed-group" title="Animation speed">
-        <button class="speed-btn" data-speed="1400">0.5×</button>
-        <button class="speed-btn active" data-speed="750">1×</button>
-        <button class="speed-btn" data-speed="280">2×</button>
-        <button class="speed-btn" data-speed="120">4×</button>
+      <div class="control-group">
+        <button id="btn-back" class="tool-btn" type="button" title="Step Back (Left Arrow)" disabled>◀ Back</button>
+        <button id="btn-into" class="tool-btn" type="button" title="Step Next Line (Right Arrow)" disabled>Step ⤵</button>
       </div>
 
-      <input id="step-slider" type="range" min="0" max="0" value="0" aria-label="Execution timeline" />
+      <div class="auto-group">
+        <button id="btn-play" class="tool-btn btn-auto" type="button" title="Auto Play / Pause (Space)" disabled>▶ Auto</button>
+        <button id="speed-cycle-btn" class="speed-cycle-btn" type="button" title="Click to change playback speed">1×</button>
+      </div>
 
-      <div class="step-counter" id="step-counter">0 / 0</div>
+      <button id="reset-btn" class="tool-btn" type="button" title="Reset / Return to editor">↺ Reset</button>
+      <button id="grade-btn" class="btn-grade hidden" type="button" title="Check lesson solution">✓ Check</button>
+      <button id="btn-bp" class="tool-btn bp-jump-btn hidden" type="button" title="Jump to Breakpoint">● Breakpoint</button>
     </div>
   </section>
 
-  <!-- Split Workspace -->
-  <main class="workspace">
-    <!-- Left: Code -->
-    <section class="pane code-pane">
-      <div class="pane-header">
-        <div class="file-tabs" id="file-tabs"></div>
-        <div class="code-actions">
-          <button id="io-toggle-btn" class="mini-btn" title="Provide Scanner input or step limit">Input</button>
-          <button id="add-file-btn" class="mini-btn" title="Add a .java file">+ File</button>
-          <button id="edit-toggle-btn" class="mini-btn hidden" title="Edit code">Edit</button>
-        </div>
-      </div>
-
-      <!-- Collapsible Lesson & Exercise Card (shown only in Lessons mode) -->
-      <div id="lesson-panel" class="lesson-panel hidden">
-        <div class="lesson-panel-head">
-          <div class="lesson-title-wrap">
-            <span id="lesson-status-badge" class="lesson-status">Challenge</span>
-            <strong id="lesson-title">Lesson</strong>
-          </div>
-          <div class="lesson-panel-actions">
-            <button id="lesson-example-btn" class="mini-btn" title="Load & animate this lesson's concept demo">Try Demo</button>
-            <button id="lesson-starter-btn" class="mini-btn" title="Reset code to the exercise starter">Reset</button>
-            <button id="lesson-hint-btn" class="mini-btn">Hint</button>
-            <button id="lesson-collapse-btn" class="mini-btn" title="Collapse / expand lesson card">Hide</button>
+  <!-- Main Full-Width Bento Workspace (No Sidebar) -->
+  <main class="bento-workspace">
+    <!-- Top Row: Code Card + Stage Card -->
+    <div class="top-row">
+      <!-- Top-Left: Code Editor & Line-by-Line Debugger -->
+      <section class="card code-card" data-zoom-panel="code">
+        <div class="card-head">
+          <div class="file-tabs" id="file-tabs"></div>
+          <div class="code-actions">
+            <div class="panel-zoom" data-panel="code" title="Zoom Code window (Ctrl/Cmd + Wheel)">
+              <button class="pz-btn" data-dir="-1" type="button" aria-label="Zoom out code">−</button>
+              <button class="pz-val" data-dir="0" type="button" title="Reset code zoom">100%</button>
+              <button class="pz-btn" data-dir="1" type="button" aria-label="Zoom in code">+</button>
+            </div>
+            <button id="add-file-btn" class="icon-mini-btn" type="button" title="Add a .java file">+</button>
+            <button id="io-toggle-btn" class="mini-btn" type="button" title="Provide Scanner input or step limit">Input</button>
+            <button id="edit-toggle-btn" class="mini-btn hidden" type="button" title="Switch back to edit code">Edit</button>
           </div>
         </div>
-        <div id="lesson-body" class="lesson-body">
-          <div id="lesson-concept" class="lesson-concept"></div>
-          <div id="lesson-task" class="lesson-task"></div>
-          <div id="lesson-hint" class="lesson-hint hidden"></div>
-          <div id="grade-results" class="grade-results hidden"></div>
-        </div>
-      </div>
 
-      <div id="error-banner" class="error-banner hidden"></div>
-
-      <div id="editor-container" class="editor-container">
-        <div class="editor-gutter" id="editor-gutter">1</div>
-        <textarea id="code-textarea" class="code-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
-      </div>
-
-      <div id="debug-code-view" class="debug-code-view hidden" title="Click line numbers to toggle breakpoints"></div>
-
-      <div id="io-drawer" class="io-drawer hidden">
-        <div class="io-header">
-          <span>Program Input (<code>Scanner</code>)</span>
-          <label class="max-steps-label">
-            Max steps
-            <input id="max-steps-input" type="number" min="50" max="5000" step="100" value="1500" />
-          </label>
-        </div>
-        <textarea id="stdin-textarea" class="stdin-textarea" rows="2" placeholder="Type input lines for Scanner here..."></textarea>
-      </div>
-    </section>
-
-    <!-- Right: Visual Memory Stage & Bigger Output -->
-    <section class="pane visual-pane">
-      <!-- Teacher Card: Just Happened + Next Up + Action Chips -->
-      <div id="story-banner" class="story-banner idle">
-        <div class="story-top">
-          <span class="story-badge" id="story-icon">READY</span>
-          <div class="story-next" id="story-next">Pick an example or write Java code, then click <strong>Debug</strong> to watch memory step by step.</div>
-          <div id="return-pill-slot" class="return-pill-slot"></div>
-        </div>
-        <div id="story-actions" class="story-actions"></div>
-      </div>
-
-      <!-- Stack + Heap Stage -->
-      <div id="memory-stage" class="memory-stage">
-        <svg id="arrow-layer" class="arrow-layer" aria-hidden="true">
-          <defs>
-            <marker id="arrow-head-c0" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0284c7" />
-            </marker>
-            <marker id="arrow-head-c1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#059669" />
-            </marker>
-            <marker id="arrow-head-c2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#d97706" />
-            </marker>
-            <marker id="arrow-head-c3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#e11d48" />
-            </marker>
-            <marker id="arrow-head-c4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#7c3aed" />
-            </marker>
-            <marker id="arrow-head-c5" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0d9488" />
-            </marker>
-          </defs>
-        </svg>
-
-        <div id="memory-columns" class="memory-columns single-col">
-          <div class="stage-column stack-column">
-            <div class="stage-heading" title="Call Stack: temporary frames for active methods, local numbers, booleans & arrows">
-              <span>Call Stack</span>
-              <span class="badge-count" id="stack-depth-badge">0</span>
+        <!-- Collapsible Lesson Card (only in Lessons mode) -->
+        <div id="lesson-panel" class="lesson-panel hidden">
+          <div class="lesson-panel-head">
+            <div class="lesson-title-wrap">
+              <span id="lesson-status-badge" class="lesson-status">Challenge</span>
+              <strong id="lesson-title">Lesson</strong>
             </div>
-            <div id="stack-container" class="stack-container">
-              <div class="empty-hint">Methods and variables appear here while debugging.</div>
+            <div class="lesson-panel-actions">
+              <button id="lesson-example-btn" class="mini-btn" type="button" title="Load &amp; run this lesson's demo">Demo</button>
+              <button id="lesson-starter-btn" class="mini-btn" type="button" title="Reset starter code">Starter</button>
+              <button id="lesson-hint-btn" class="mini-btn" type="button">Hint</button>
+              <button id="lesson-collapse-btn" class="mini-btn" type="button">Hide</button>
             </div>
+          </div>
+          <div id="lesson-body" class="lesson-body">
+            <div id="lesson-concept" class="lesson-concept"></div>
+            <div id="lesson-task" class="lesson-task"></div>
+            <div id="lesson-hint" class="lesson-hint hidden"></div>
+            <div id="grade-results" class="grade-results hidden"></div>
+          </div>
+        </div>
 
-            <div id="metaspace-section" class="zone-section hidden">
-              <div class="stage-heading" title="Metaspace: loaded classes and shared static variables">
-                <span>Metaspace (Classes &amp; Static)</span>
-                <span class="badge-count" id="metaspace-count-badge">0</span>
+        <div id="error-banner" class="error-banner hidden"></div>
+
+        <div id="editor-container" class="editor-container">
+          <div class="editor-gutter" id="editor-gutter">1</div>
+          <textarea id="code-textarea" class="code-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+        </div>
+
+        <div id="debug-code-view" class="debug-code-view hidden" title="Click line numbers to toggle breakpoints"></div>
+
+        <div id="io-drawer" class="io-drawer hidden">
+          <div class="io-header">
+            <span>Program Input (<code>Scanner</code>)</span>
+            <label class="max-steps-label">
+              Max steps
+              <input id="max-steps-input" type="number" min="50" max="5000" step="100" value="1500" />
+            </label>
+          </div>
+          <textarea id="stdin-textarea" class="stdin-textarea" rows="2" placeholder="Type input lines for Scanner here..."></textarea>
+        </div>
+      </section>
+
+      <!-- Top-Right: Tabbed Interactive Visualization Stage -->
+      <section class="card stage-card" data-zoom-panel="stage">
+        <div class="stage-tabs" role="tablist">
+          <button class="stage-tab active" data-tab="viz" type="button" role="tab">Visualization</button>
+          <button class="stage-tab" data-tab="memory" type="button" role="tab">Memory</button>
+          <button class="stage-tab" data-tab="stack" type="button" role="tab">Call Stack</button>
+          <button class="stage-tab" data-tab="explain" type="button" role="tab">Explanation</button>
+        </div>
+
+        <!-- Clean Step Progress Bar inside Stage Card -->
+        <div class="stage-subhead">
+          <div class="stage-title-group">
+            <div class="stage-title-row">
+              <h2 id="stage-title">Ready to Visualize</h2>
+              <span id="step-counter" class="step-badge">0 / 0</span>
+            </div>
+            <div class="stage-progress-track">
+              <input id="step-slider" type="range" min="0" max="0" value="0" aria-label="Execution timeline" disabled />
+            </div>
+          </div>
+
+          <div class="mini-transport">
+            <div class="panel-zoom" data-panel="stage" title="Zoom Visualization window (Ctrl/Cmd + Wheel)">
+              <button class="pz-btn" data-dir="-1" type="button" aria-label="Zoom out stage">−</button>
+              <button class="pz-val" data-dir="0" type="button" title="Reset stage zoom">100%</button>
+              <button class="pz-btn" data-dir="1" type="button" aria-label="Zoom in stage">+</button>
+            </div>
+            <button id="btn-first" class="mini-icon-btn" type="button" title="First Step (Home)" disabled>⏮</button>
+            <button id="btn-stage-play" class="mini-icon-btn is-primary" type="button" title="Play / Pause (Space)" disabled>▶</button>
+            <button id="btn-last" class="mini-icon-btn" type="button" title="Last Step (End)" disabled>⏭</button>
+          </div>
+        </div>
+
+        <!-- Stage Body -->
+        <div class="stage-body">
+          <div id="bsearch-hero" class="bsearch-hero hidden"></div>
+
+          <div id="memory-stage" class="memory-stage">
+            <div id="memory-zoom-wrap" class="memory-zoom-wrap">
+            <svg id="arrow-layer" class="arrow-layer" aria-hidden="true">
+              <defs>
+                <marker id="arrow-head-c0" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#ff5a1f" />
+                </marker>
+                <marker id="arrow-head-c1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#059669" />
+                </marker>
+                <marker id="arrow-head-c2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#d97706" />
+                </marker>
+                <marker id="arrow-head-c3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#e11d48" />
+                </marker>
+                <marker id="arrow-head-c4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#7c3aed" />
+                </marker>
+                <marker id="arrow-head-c5" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0d9488" />
+                </marker>
+              </defs>
+            </svg>
+
+            <div id="memory-columns" class="memory-columns single-col">
+              <div class="stage-column stack-column">
+                <div class="stage-heading" title="Call Stack: temporary frames for active methods, local numbers, booleans &amp; arrows">
+                  <span>Call Stack</span>
+                  <span class="badge-count" id="stack-depth-badge">0</span>
+                </div>
+                <div id="stack-container" class="stack-container">
+                  <div class="empty-hint">Click <strong>Run</strong> to watch Java memory animate step by step.</div>
+                </div>
+
+                <div id="metaspace-section" class="zone-section hidden">
+                  <div class="stage-heading" title="Metaspace: loaded classes and shared static variables">
+                    <span>Metaspace (Classes &amp; Static)</span>
+                    <span class="badge-count" id="metaspace-count-badge">0</span>
+                  </div>
+                  <div id="metaspace-container" class="metaspace-container"></div>
+                </div>
               </div>
-              <div id="metaspace-container" class="metaspace-container"></div>
+
+              <div id="right-memory-col" class="stage-column heap-column hidden">
+                <div id="heap-section" class="zone-section hidden">
+                  <div class="stage-heading" title="Heap Memory: objects created with 'new', arrays, lists, and maps">
+                    <span>Heap Memory</span>
+                    <span class="badge-count" id="heap-count-badge">0</span>
+                  </div>
+                  <div id="heap-container" class="heap-container"></div>
+                </div>
+
+                <div id="string-pool-section" class="zone-section hidden">
+                  <div class="stage-heading" title="String Pool: shared text values stored in Heap memory">
+                    <span>String Pool</span>
+                    <span class="badge-count" id="string-count-badge">0</span>
+                  </div>
+                  <div id="string-pool-container" class="string-pool-container"></div>
+                </div>
+              </div>
+            </div>
             </div>
           </div>
 
-          <div id="right-memory-col" class="stage-column heap-column hidden">
-            <div id="bsearch-section" class="zone-section hidden">
-              <div class="stage-heading" title="Binary Search cuts the sorted search space in half each step">
-                <span>Binary Search Visualizer</span>
-                <span class="badge-count" id="bsearch-target-badge">target</span>
-              </div>
-              <div id="bsearch-container" class="bsearch-container"></div>
-            </div>
+          <div id="stack-detail-view" class="stack-detail-view hidden"></div>
 
-            <div id="heap-section" class="zone-section hidden">
-              <div class="stage-heading" title="Heap Memory: objects created with 'new', arrays, lists, and maps">
-                <span>Heap Memory</span>
-                <span class="badge-count" id="heap-count-badge">0</span>
-              </div>
-              <div id="heap-container" class="heap-container"></div>
+          <div id="explain-detail-view" class="explain-detail-view hidden">
+            <div class="explain-hero">
+              <span class="story-badge" id="explain-badge">READY</span>
+              <div class="explain-next" id="explain-next">Click <strong>Run</strong> to watch each line explained in plain language.</div>
             </div>
+            <div class="explain-chips-wrap">
+              <div class="explain-label">Actions at this step</div>
+              <div id="story-actions" class="story-actions"></div>
+            </div>
+          </div>
+        </div>
 
-            <div id="string-pool-section" class="zone-section hidden">
-              <div class="stage-heading" title="String Pool: shared text values stored in Heap memory">
-                <span>String Pool</span>
-                <span class="badge-count" id="string-count-badge">0</span>
-              </div>
-              <div id="string-pool-container" class="string-pool-container"></div>
+        <!-- Pinned Kid-Friendly Callout Strip -->
+        <div id="story-banner" class="whats-happening idle">
+          <div class="wh-icon" aria-hidden="true">💡</div>
+          <div class="wh-copy">
+            <div class="wh-title-row">
+              <strong>What's happening?</strong>
+              <span class="story-badge" id="story-icon">READY</span>
+              <div id="return-pill-slot" class="return-pill-slot"></div>
+            </div>
+            <div class="wh-text" id="story-next">Pick an example or write Java code, then click <strong>Run</strong> to step through.</div>
+          </div>
+          <button id="wh-more-btn" class="wh-arrow-btn" type="button" title="Open full explanation">›</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- Bottom Row: Clean 3-Card Dock -->
+    <div class="bottom-dock">
+      <section class="card dock-card" data-zoom-panel="console">
+        <div class="dock-head">
+          <div class="dock-title"><span class="dock-ico">&gt;_</span> Console Output</div>
+          <div class="dock-actions">
+            <span id="console-status" class="dock-sub"></span>
+            <button id="copy-output-btn" class="dock-btn hidden" type="button">Copy</button>
+            <div class="panel-zoom" data-panel="console" title="Zoom Console window (Ctrl/Cmd + Wheel)">
+              <button class="pz-btn" data-dir="-1" type="button" aria-label="Zoom out console">−</button>
+              <button class="pz-val" data-dir="0" type="button" title="Reset console zoom">100%</button>
+              <button class="pz-btn" data-dir="1" type="button" aria-label="Zoom in console">+</button>
             </div>
           </div>
         </div>
-      </div>
+        <div id="console-output" class="console-output">
+          <span class="dock-placeholder">Program output will appear here step by step...</span>
+        </div>
+      </section>
 
-      <!-- Console Output -->
-      <div class="console-card">
-        <div class="console-header">
-          <span>Output Screen (<code>System.out</code>)</span>
-          <div class="console-header-right">
-            <span id="console-status" class="console-status">What your program prints appears here</span>
-            <button id="copy-output-btn" class="console-copy-btn hidden" title="Copy output">Copy</button>
+      <section class="card dock-card" data-zoom-panel="stack">
+        <div class="dock-head">
+          <div class="dock-title"><span class="dock-ico">☰</span> Call Stack</div>
+          <div class="dock-actions">
+            <span id="dock-stack-badge" class="badge-count">0</span>
+            <div class="panel-zoom" data-panel="stack" title="Zoom Call Stack window (Ctrl/Cmd + Wheel)">
+              <button class="pz-btn" data-dir="-1" type="button" aria-label="Zoom out call stack">−</button>
+              <button class="pz-val" data-dir="0" type="button" title="Reset call stack zoom">100%</button>
+              <button class="pz-btn" data-dir="1" type="button" aria-label="Zoom in call stack">+</button>
+            </div>
           </div>
         </div>
-        <pre id="console-output" class="console-output"><span class="console-placeholder">Console output will appear here step by step...</span></pre>
-      </div>
-    </section>
+        <div id="dock-stack-list" class="dock-stack-list">
+          <span class="dock-placeholder">Active method frames appear here...</span>
+        </div>
+      </section>
+
+      <section class="card dock-card" data-zoom-panel="variables">
+        <div class="dock-head">
+          <div class="dock-title"><span class="dock-ico">◰</span> Variables</div>
+          <div class="dock-actions">
+            <span id="dock-vars-frame" class="dock-sub">Active Frame</span>
+            <div class="panel-zoom" data-panel="variables" title="Zoom Variables window (Ctrl/Cmd + Wheel)">
+              <button class="pz-btn" data-dir="-1" type="button" aria-label="Zoom out variables">−</button>
+              <button class="pz-val" data-dir="0" type="button" title="Reset variables zoom">100%</button>
+              <button class="pz-btn" data-dir="1" type="button" aria-label="Zoom in variables">+</button>
+            </div>
+          </div>
+        </div>
+        <div id="dock-vars-wrap" class="dock-vars-wrap">
+          <span class="dock-placeholder">Local variables and their live values appear here...</span>
+        </div>
+      </section>
+    </div>
   </main>
 
-  <!-- Beginner Glossary Modal (? Guide) -->
+  <!-- Quick Command / Search Modal (⌘K) -->
+  <div id="search-modal" class="guide-modal hidden" role="dialog" aria-modal="true" aria-labelledby="search-modal-input">
+    <div class="search-modal-card">
+      <div class="search-modal-top">
+        <span class="search-icon">⌕</span>
+        <input id="search-modal-input" type="text" placeholder="Jump to an example, lesson, or concept..." autocomplete="off" />
+        <button id="search-modal-close" class="mini-btn" type="button">Esc</button>
+      </div>
+      <div id="search-results" class="search-results"></div>
+    </div>
+  </div>
+
+  <!-- Beginner Glossary Modal -->
   <div id="guide-modal" class="guide-modal hidden" role="dialog" aria-modal="true" aria-labelledby="guide-title">
     <div class="guide-card">
       <div class="guide-header">
         <h2 id="guide-title">How Java Memory Works (Quick Guide)</h2>
-        <button id="guide-close" class="mini-btn">Close</button>
+        <button id="guide-close" class="mini-btn" type="button">Close</button>
+      </div>
+      <div class="guide-logo-card">
+        <img src="logo.svg" alt="Philosopher Logo" width="44" height="44" />
+        <div class="guide-logo-copy">
+          <strong>The Meaning Behind the Philosopher Logo</strong>
+          <p><code>φ</code> stands for <strong>curiosity &amp; clear thinking</strong> • <code>{ }</code> frames <strong>Java code</strong> • the <code>↓</code> line traces execution <strong>step by step</strong> • the golden <strong>spark</strong> marks the <em>“Aha!”</em> moment when everything clicks.</p>
+        </div>
       </div>
       <div class="guide-grid">
         <div class="guide-item">

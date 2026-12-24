@@ -2,6 +2,32 @@ import { EXAMPLES } from './examples.js';
 import { LESSONS } from './lessons.js';
 
 const STORAGE_KEY = 'philosopher_completed_lessons_v1';
+const ZOOM_STORAGE_KEY = 'philosopher_panel_zoom_v1';
+const DEFAULT_PANEL_ZOOM = { code: 1, stage: 1, console: 1, stack: 1, variables: 1 };
+
+function loadPanelZoom() {
+  try {
+    const raw = globalThis.localStorage?.getItem(ZOOM_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_PANEL_ZOOM };
+    const parsed = JSON.parse(raw);
+    const out = { ...DEFAULT_PANEL_ZOOM };
+    for (const k of Object.keys(DEFAULT_PANEL_ZOOM)) {
+      const v = Number(parsed[k]);
+      if (Number.isFinite(v) && v >= 0.7 && v <= 1.6) out[k] = v;
+    }
+    return out;
+  } catch {
+    return { ...DEFAULT_PANEL_ZOOM };
+  }
+}
+
+function savePanelZoom(zoomObj) {
+  try {
+    globalThis.localStorage?.setItem(ZOOM_STORAGE_KEY, JSON.stringify(zoomObj));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function loadCompletedLessons() {
   try {
@@ -29,6 +55,8 @@ const state = {
   activeFile: 'Main.java',
   theme: 'light',
   viewMode: 'edit', // 'edit' | 'debug'
+  activeStageTab: 'viz', // 'viz' | 'memory' | 'stack' | 'explain'
+  lastHasBinarySearch: false,
   breakpoints: new Map(), // file -> Set<line>
   trace: null,
   stepIdx: 0,
@@ -43,24 +71,33 @@ const state = {
   isScrubbing: false,
   debugCodeCache: { file: null, content: null, bpKey: null, rows: [] },
   traceCache: new Map(),
+  panelZoom: loadPanelZoom(),
 };
 
 const NONDETERMINISTIC_RE = /\b(?:Random|SecureRandom|ThreadLocalRandom|SplittableRandom|UUID|Math\.random|nanoTime|currentTimeMillis|LocalDate|LocalTime|LocalDateTime|Instant|Clock|ZonedDateTime)\b/;
 
 const els = {
+  brandBtn: document.getElementById('brand-btn'),
   modeSandbox: document.getElementById('mode-sandbox'),
   modeLessons: document.getElementById('mode-lessons'),
   lessonsProgressPill: document.getElementById('lessons-progress-pill'),
   exampleSelect: document.getElementById('example-select'),
   lessonSelect: document.getElementById('lesson-select'),
+  searchModal: document.getElementById('search-modal'),
+  searchModalInput: document.getElementById('search-modal-input'),
+  searchModalClose: document.getElementById('search-modal-close'),
+  searchResults: document.getElementById('search-results'),
   guideBtn: document.getElementById('guide-btn'),
   guideModal: document.getElementById('guide-modal'),
   guideClose: document.getElementById('guide-close'),
-  themeLight: document.getElementById('theme-light'),
-  themeDark: document.getElementById('theme-dark'),
+  themeToggle: document.getElementById('theme-toggle'),
+  themeIcon: document.getElementById('theme-icon'),
   gradeBtn: document.getElementById('grade-btn'),
   runBtn: document.getElementById('run-btn'),
   runBtnText: document.getElementById('run-btn-text'),
+  resetBtn: document.getElementById('reset-btn'),
+  statusPill: document.getElementById('status-pill'),
+  statusText: document.getElementById('status-text'),
 
   lessonPanel: document.getElementById('lesson-panel'),
   lessonStatusBadge: document.getElementById('lesson-status-badge'),
@@ -75,18 +112,18 @@ const els = {
   lessonHintBtn: document.getElementById('lesson-hint-btn'),
   lessonCollapseBtn: document.getElementById('lesson-collapse-btn'),
 
-  playbackDeck: document.getElementById('playback-deck'),
   btnFirst: document.getElementById('btn-first'),
   btnBack: document.getElementById('btn-back'),
   btnPlay: document.getElementById('btn-play'),
+  btnStagePlay: document.getElementById('btn-stage-play'),
   btnInto: document.getElementById('btn-into'),
-  btnOver: document.getElementById('btn-over'),
-  btnOut: document.getElementById('btn-out'),
   btnBp: document.getElementById('btn-bp'),
   btnLast: document.getElementById('btn-last'),
-  speedBtns: document.querySelectorAll('.speed-btn'),
+  speedCycleBtn: document.getElementById('speed-cycle-btn'),
   stepSlider: document.getElementById('step-slider'),
   stepCounter: document.getElementById('step-counter'),
+  stageTitle: document.getElementById('stage-title'),
+  stageTabs: document.querySelectorAll('.stage-tab'),
 
   fileTabs: document.getElementById('file-tabs'),
   ioToggleBtn: document.getElementById('io-toggle-btn'),
@@ -101,6 +138,13 @@ const els = {
   stdinTextarea: document.getElementById('stdin-textarea'),
   maxStepsInput: document.getElementById('max-steps-input'),
 
+  bsearchHero: document.getElementById('bsearch-hero'),
+  stackDetailView: document.getElementById('stack-detail-view'),
+  explainDetailView: document.getElementById('explain-detail-view'),
+  explainBadge: document.getElementById('explain-badge'),
+  explainNext: document.getElementById('explain-next'),
+  whMoreBtn: document.getElementById('wh-more-btn'),
+
   storyBanner: document.getElementById('story-banner'),
   storyIcon: document.getElementById('story-icon'),
   storyNext: document.getElementById('story-next'),
@@ -108,6 +152,7 @@ const els = {
   returnPillSlot: document.getElementById('return-pill-slot'),
 
   memoryStage: document.getElementById('memory-stage'),
+  memoryZoomWrap: document.getElementById('memory-zoom-wrap'),
   memoryColumns: document.getElementById('memory-columns'),
   rightMemoryCol: document.getElementById('right-memory-col'),
   arrowLayer: document.getElementById('arrow-layer'),
@@ -119,9 +164,6 @@ const els = {
   heapSection: document.getElementById('heap-section'),
   heapCountBadge: document.getElementById('heap-count-badge'),
   heapContainer: document.getElementById('heap-container'),
-  bsearchSection: document.getElementById('bsearch-section'),
-  bsearchTargetBadge: document.getElementById('bsearch-target-badge'),
-  bsearchContainer: document.getElementById('bsearch-container'),
   stringPoolSection: document.getElementById('string-pool-section'),
   stringCountBadge: document.getElementById('string-count-badge'),
   stringPoolContainer: document.getElementById('string-pool-container'),
@@ -129,6 +171,10 @@ const els = {
   consoleOutput: document.getElementById('console-output'),
   consoleStatus: document.getElementById('console-status'),
   copyOutputBtn: document.getElementById('copy-output-btn'),
+  dockStackBadge: document.getElementById('dock-stack-badge'),
+  dockStackList: document.getElementById('dock-stack-list'),
+  dockVarsFrame: document.getElementById('dock-vars-frame'),
+  dockVarsWrap: document.getElementById('dock-vars-wrap'),
 };
 
 function init() {
@@ -136,6 +182,7 @@ function init() {
   populateLessons();
   updateLessonsProgressUI();
   loadExample(EXAMPLES[0].id);
+  applyAllPanelZooms();
   bindEvents();
 }
 
@@ -253,31 +300,82 @@ function loadExample(id) {
 }
 
 function resetVisualStage(subtitle) {
-  els.playbackDeck.classList.add('hidden');
-  els.storyBanner.className = 'story-banner idle';
+  setStatus('ready', 'Ready');
+  state.lastHasBinarySearch = false;
+  els.stageTitle.textContent = 'Ready to Visualize';
+  els.stepCounter.textContent = '0 / 0';
+  els.stepSlider.min = 0;
+  els.stepSlider.max = 0;
+  els.stepSlider.value = 0;
+  els.stepSlider.disabled = true;
+  [els.btnFirst, els.btnBack, els.btnPlay, els.btnStagePlay, els.btnInto, els.btnLast].forEach((b) => {
+    if (b) b.disabled = true;
+  });
+
+  els.storyBanner.className = 'whats-happening idle';
   els.storyIcon.textContent = 'READY';
-  els.storyNext.innerHTML = subtitle
-    ? `${escapeHtml(subtitle)} Click <strong>Debug</strong> to watch each step.`
-    : 'Pick an example or write Java code, then click <strong>Debug</strong>.';
+  const idleMsg = subtitle
+    ? `${escapeHtml(subtitle)} Click <strong>Run</strong> to step through.`
+    : 'Pick an example or write Java code, then click <strong>Run</strong>.';
+  els.storyNext.innerHTML = idleMsg;
+  els.explainBadge.textContent = 'READY';
+  els.explainNext.innerHTML = idleMsg;
   els.storyActions.innerHTML = '<span class="action-chip is-idle">Step-by-step memory actions will animate here</span>';
   els.returnPillSlot.innerHTML = '';
+
   els.stackDepthBadge.textContent = '0';
-  els.stackContainer.innerHTML = '<div class="empty-hint">Methods and variables appear here while debugging.</div>';
+  els.stackContainer.innerHTML = '<div class="empty-hint">Click <strong>Run</strong> to watch Java memory animate step by step.</div>';
   els.metaspaceSection.classList.add('hidden');
-  els.bsearchSection.classList.add('hidden');
   els.heapSection.classList.add('hidden');
   els.stringPoolSection.classList.add('hidden');
   els.rightMemoryCol.classList.add('hidden');
   els.memoryColumns.classList.add('single-col');
   els.metaspaceContainer.innerHTML = '';
-  els.bsearchContainer.innerHTML = '';
+  els.bsearchHero.innerHTML = '';
   els.heapContainer.innerHTML = '';
   els.stringPoolContainer.innerHTML = '';
+  els.stackDetailView.innerHTML = '<div class="empty-hint">Call stack frames appear here while debugging.</div>';
   els.arrowLayer.querySelectorAll('path').forEach((p) => p.remove());
   state.prevRefKeys = new Set();
-  els.consoleStatus.textContent = 'What your program prints appears here';
+
+  els.consoleStatus.textContent = '';
   els.copyOutputBtn.classList.add('hidden');
-  els.consoleOutput.innerHTML = '<span class="console-placeholder">Console output will appear here step by step...</span>';
+  els.consoleOutput.innerHTML = '<span class="dock-placeholder">Program output will appear here step by step...</span>';
+  els.dockStackBadge.textContent = '0';
+  els.dockStackList.innerHTML = '<span class="dock-placeholder">Active method frames appear here...</span>';
+  els.dockVarsFrame.textContent = 'Active Frame';
+  els.dockVarsWrap.innerHTML = '<span class="dock-placeholder">Local variables and their live values appear here...</span>';
+  syncStageTabVisibility();
+}
+
+function setStatus(kind, text) {
+  els.statusPill.className = `status-pill is-${kind}`;
+  els.statusText.textContent = text;
+}
+
+function setActiveStageTab(tab) {
+  state.activeStageTab = tab;
+  els.stageTabs.forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tab));
+  if (state.trace && state.viewMode === 'debug') {
+    renderStep();
+  } else {
+    syncStageTabVisibility();
+  }
+}
+
+function syncStageTabVisibility() {
+  const tab = state.activeStageTab;
+  const showHeroBsearch = tab === 'viz' && state.lastHasBinarySearch;
+  const showMemory = tab === 'memory' || (tab === 'viz' && !state.lastHasBinarySearch);
+
+  els.bsearchHero.classList.toggle('hidden', !showHeroBsearch);
+  els.memoryStage.classList.toggle('hidden', !showMemory);
+  els.stackDetailView.classList.toggle('hidden', tab !== 'stack');
+  els.explainDetailView.classList.toggle('hidden', tab !== 'explain');
+
+  if (showMemory) {
+    requestAnimationFrame(() => drawReferenceArrows(false));
+  }
 }
 
 function bindEvents() {
@@ -286,6 +384,17 @@ function bindEvents() {
   els.exampleSelect.addEventListener('change', (e) => loadExample(e.target.value));
   els.lessonSelect.addEventListener('change', (e) => loadLesson(e.target.value));
   els.gradeBtn.addEventListener('click', gradeCurrentLesson);
+
+  els.stageTabs.forEach((btn) => {
+    btn.addEventListener('click', () => setActiveStageTab(btn.dataset.tab));
+  });
+  els.whMoreBtn.addEventListener('click', () => setActiveStageTab('explain'));
+
+  els.searchModalClose.addEventListener('click', () => els.searchModal.classList.add('hidden'));
+  els.searchModal.addEventListener('click', (e) => {
+    if (e.target === els.searchModal) els.searchModal.classList.add('hidden');
+  });
+  els.searchModalInput.addEventListener('input', (e) => renderSearchResults(e.target.value));
 
   els.lessonExampleBtn.addEventListener('click', () => {
     loadLesson(state.activeLessonId, true);
@@ -303,14 +412,23 @@ function bindEvents() {
     els.lessonCollapseBtn.textContent = state.lessonCollapsed ? 'Show' : 'Hide';
   });
 
+  if (els.brandBtn) els.brandBtn.addEventListener('click', () => els.guideModal.classList.remove('hidden'));
   els.guideBtn.addEventListener('click', () => els.guideModal.classList.remove('hidden'));
   els.guideClose.addEventListener('click', () => els.guideModal.classList.add('hidden'));
   els.guideModal.addEventListener('click', (e) => {
     if (e.target === els.guideModal) els.guideModal.classList.add('hidden');
   });
-  els.themeLight.addEventListener('click', () => setTheme('light'));
-  els.themeDark.addEventListener('click', () => setTheme('dark'));
+  els.themeToggle.addEventListener('click', () => setTheme(state.theme === 'light' ? 'dark' : 'light'));
   els.runBtn.addEventListener('click', runDebugger);
+  els.resetBtn.addEventListener('click', () => {
+    stopPlayback();
+    if (state.trace && state.viewMode === 'debug' && state.stepIdx > 0) {
+      goToStep(0);
+    } else {
+      switchToEditMode();
+      resetVisualStage();
+    }
+  });
 
   els.copyOutputBtn.addEventListener('click', async () => {
     const text = els.consoleOutput.textContent || '';
@@ -364,14 +482,13 @@ function bindEvents() {
   els.btnFirst.addEventListener('click', () => { stopPlayback(); goToStep(0); });
   els.btnBack.addEventListener('click', () => { stopPlayback(); goToStep(state.stepIdx - 1); });
   els.btnInto.addEventListener('click', () => { stopPlayback(); goToStep(state.stepIdx + 1); });
-  els.btnOver.addEventListener('click', () => { stopPlayback(); stepOver(); });
-  els.btnOut.addEventListener('click', () => { stopPlayback(); stepOut(); });
   els.btnBp.addEventListener('click', () => { stopPlayback(); jumpToNextBreakpoint(); });
   els.btnLast.addEventListener('click', () => {
     stopPlayback();
     if (state.trace) goToStep(state.trace.steps.length - 1);
   });
   els.btnPlay.addEventListener('click', togglePlay);
+  els.btnStagePlay.addEventListener('click', togglePlay);
 
   els.stepSlider.addEventListener('input', (e) => {
     stopPlayback();
@@ -380,30 +497,50 @@ function bindEvents() {
     state.isScrubbing = false;
   });
 
-  els.speedBtns.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      els.speedBtns.forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      state.playSpeedMs = Number(btn.dataset.speed);
+  const SPEED_STEPS = [
+    { ms: 1400, label: '0.5×' },
+    { ms: 750, label: '1×' },
+    { ms: 280, label: '2×' },
+    { ms: 120, label: '4×' },
+  ];
+  let speedCycleIdx = 1;
+  if (els.speedCycleBtn) {
+    els.speedCycleBtn.addEventListener('click', () => {
+      speedCycleIdx = (speedCycleIdx + 1) % SPEED_STEPS.length;
+      state.playSpeedMs = SPEED_STEPS[speedCycleIdx].ms;
+      els.speedCycleBtn.textContent = SPEED_STEPS[speedCycleIdx].label;
       if (state.isPlaying) {
         stopPlayback();
         startPlayback();
       }
     });
-  });
+  }
 
-  els.memoryStage.addEventListener('scroll', () => requestAnimationFrame(drawReferenceArrows));
-  window.addEventListener('resize', () => requestAnimationFrame(drawReferenceArrows));
+  els.memoryStage.addEventListener('scroll', () => requestAnimationFrame(() => drawReferenceArrows(false)));
+  window.addEventListener('resize', () => requestAnimationFrame(() => drawReferenceArrows(false)));
+
+  bindPanelZoomControls();
 
   window.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openSearchModal();
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
       runDebugger();
       return;
     }
-    if (e.key === 'Escape' && !els.guideModal.classList.contains('hidden')) {
-      els.guideModal.classList.add('hidden');
-      return;
+    if (e.key === 'Escape') {
+      if (!els.searchModal.classList.contains('hidden')) {
+        els.searchModal.classList.add('hidden');
+        return;
+      }
+      if (!els.guideModal.classList.contains('hidden')) {
+        els.guideModal.classList.add('hidden');
+        return;
+      }
     }
     const tag = document.activeElement?.tagName;
     if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT') return;
@@ -435,8 +572,9 @@ function bindEvents() {
 function setTheme(theme) {
   state.theme = theme;
   document.documentElement.setAttribute('data-theme', theme);
-  els.themeLight.classList.toggle('active', theme === 'light');
-  els.themeDark.classList.toggle('active', theme === 'dark');
+  if (els.themeIcon) {
+    els.themeIcon.textContent = theme === 'light' ? '☾' : '☀';
+  }
 }
 
 function getFile(name) {
@@ -550,7 +688,6 @@ function switchToDebugMode() {
   els.editorContainer.classList.add('hidden');
   els.debugCodeView.classList.remove('hidden');
   els.editToggleBtn.classList.remove('hidden');
-  els.playbackDeck.classList.remove('hidden');
 }
 
 async function gradeCurrentLesson() {
@@ -671,12 +808,14 @@ async function runDebugger() {
     const cached = state.traceCache.get(cacheKey);
     state.traceCache.delete(cacheKey);
     state.traceCache.set(cacheKey, cached);
+    setStatus('ready', 'Ready');
     applyTraceResult(cached);
     return;
   }
 
   els.runBtn.classList.add('loading');
-  els.runBtnText.textContent = 'Tracing...';
+  els.runBtnText.textContent = 'Running...';
+  setStatus('tracing', 'Running...');
 
   try {
     const resp = await fetch('/api/debug', {
@@ -691,11 +830,13 @@ async function runDebugger() {
     const data = await resp.json();
 
     if (!data.ok) {
+      setStatus('error', 'Error');
       showErrorBanner(data);
       return;
     }
 
     if (!data.steps || data.steps.length === 0) {
+      setStatus('error', 'No Steps');
       showErrorBanner({
         errors: [
           {
@@ -717,8 +858,10 @@ async function runDebugger() {
       }
     }
 
+    setStatus('ready', 'Ready');
     applyTraceResult(data);
   } catch (err) {
+    setStatus('error', 'Offline');
     showErrorBanner({
       errors: [
         {
@@ -731,7 +874,7 @@ async function runDebugger() {
     });
   } finally {
     els.runBtn.classList.remove('loading');
-    els.runBtnText.textContent = '▶ Debug';
+    els.runBtnText.textContent = 'Run';
   }
 }
 
@@ -790,6 +933,7 @@ function setupTimeline() {
   els.stepSlider.min = 0;
   els.stepSlider.max = Math.max(0, total - 1);
   els.stepSlider.value = 0;
+  els.stepSlider.disabled = total <= 1;
 }
 
 function hasAnyBreakpoint() {
@@ -879,6 +1023,7 @@ function startPlayback() {
   state.isPlaying = true;
   els.btnPlay.textContent = '⏸ Pause';
   els.btnPlay.classList.add('playing');
+  if (els.btnStagePlay) els.btnStagePlay.textContent = '⏸';
 
   const tick = () => {
     if (!state.isPlaying) return;
@@ -905,8 +1050,9 @@ function stopPlayback() {
     clearTimeout(state.playTimer);
     state.playTimer = null;
   }
-  els.btnPlay.textContent = '▶ Play';
+  els.btnPlay.textContent = '▶ Auto';
   els.btnPlay.classList.remove('playing');
+  if (els.btnStagePlay) els.btnStagePlay.textContent = '▶';
 }
 
 function renderStep() {
@@ -923,13 +1069,23 @@ function renderStep() {
   }
 
   els.stepSlider.value = state.stepIdx;
-  els.stepCounter.textContent = `${state.stepIdx + 1} / ${steps.length}`;
-  els.btnFirst.disabled = state.stepIdx === 0;
-  els.btnBack.disabled = state.stepIdx === 0;
-  els.btnInto.disabled = state.stepIdx >= steps.length - 1;
-  els.btnOver.disabled = state.stepIdx >= steps.length - 1;
-  els.btnOut.disabled = state.stepIdx >= steps.length - 1;
-  els.btnLast.disabled = state.stepIdx >= steps.length - 1;
+  els.stepCounter.textContent = `Step ${state.stepIdx + 1} of ${steps.length}`;
+  const atStart = state.stepIdx === 0;
+  const atEnd = state.stepIdx >= steps.length - 1;
+  els.btnFirst.disabled = atStart;
+  els.btnBack.disabled = atStart;
+  els.btnInto.disabled = atEnd;
+  els.btnLast.disabled = atEnd;
+  if (els.btnPlay) els.btnPlay.disabled = steps.length <= 1;
+  if (els.btnStagePlay) els.btnStagePlay.disabled = steps.length <= 1;
+
+  if (step.kind === 'exception' && step.exception?.uncaught) {
+    setStatus('error', 'Exception');
+  } else if (step.kind === 'end') {
+    setStatus('ready', 'Finished');
+  } else {
+    setStatus('ready', 'Ready');
+  }
 
   renderDebugCodeView(step);
   renderStoryBanner(prevStep, step);
@@ -937,19 +1093,32 @@ function renderStep() {
   const showMetaspace = renderMetaspace(prevStep, step);
   const bsearchArrId = renderBinarySearch(prevStep, step);
   const showBsearch = bsearchArrId !== null;
-  const showHeap = renderHeapObjects(prevStep, step, bsearchArrId);
+  state.lastHasBinarySearch = showBsearch;
+
+  const showHeap = renderHeapObjects(prevStep, step, state.activeStageTab === 'memory' ? null : bsearchArrId);
   const showStrings = renderStringPool(prevStep, step);
 
+  if (state.activeStageTab === 'viz') {
+    els.stageTitle.textContent = showBsearch ? 'Binary Search' : 'Live Memory Map';
+  } else if (state.activeStageTab === 'memory') {
+    els.stageTitle.textContent = 'Memory Allocation (Stack, Heap & Pool)';
+  } else if (state.activeStageTab === 'stack') {
+    els.stageTitle.textContent = 'Call Stack Frames';
+  } else {
+    els.stageTitle.textContent = 'Step-by-Step Explanation';
+  }
+
   els.metaspaceSection.classList.toggle('hidden', !showMetaspace);
-  els.bsearchSection.classList.toggle('hidden', !showBsearch);
   els.heapSection.classList.toggle('hidden', !showHeap);
   els.stringPoolSection.classList.toggle('hidden', !showStrings);
 
-  const hasRightCol = showBsearch || showHeap || showStrings;
+  const hasRightCol = showHeap || showStrings;
   els.rightMemoryCol.classList.toggle('hidden', !hasRightCol);
   els.memoryColumns.classList.toggle('single-col', !hasRightCol);
 
-  renderConsoleOutput();
+  renderStackDetailView(prevStep, step);
+  renderBottomDock(prevStep, step);
+  syncStageTabVisibility();
 
   state.lastRenderedStepIdx = state.stepIdx;
 
@@ -959,12 +1128,14 @@ function renderStep() {
   }
 
   // Draw arrows immediately (animating newly added pointers) and re-sync coordinates after gentleEnter settles
-  requestAnimationFrame(() => drawReferenceArrows(true));
-  if (!state.isScrubbing && (!state.isPlaying || state.playSpeedMs >= 260)) {
-    state.arrowSyncTimer = setTimeout(() => {
-      state.arrowSyncTimer = null;
-      requestAnimationFrame(() => drawReferenceArrows(false));
-    }, 240);
+  if (!els.memoryStage.classList.contains('hidden')) {
+    requestAnimationFrame(() => drawReferenceArrows(true));
+    if (!state.isScrubbing && (!state.isPlaying || state.playSpeedMs >= 260)) {
+      state.arrowSyncTimer = setTimeout(() => {
+        state.arrowSyncTimer = null;
+        requestAnimationFrame(() => drawReferenceArrows(false));
+      }, 240);
+    }
   }
 }
 
@@ -1356,9 +1527,11 @@ function explainExceptionForKids(shortEx, msg) {
 
 function renderStoryBanner(prev, curr) {
   const story = buildStepNarrative(prev, curr);
-  els.storyBanner.className = `story-banner ${story.cls}`;
+  els.storyBanner.className = `whats-happening ${story.cls}`;
   els.storyIcon.textContent = story.badge;
   els.storyNext.innerHTML = story.nextText;
+  if (els.explainBadge) els.explainBadge.textContent = story.badge;
+  if (els.explainNext) els.explainNext.innerHTML = story.nextText;
 
   els.storyActions.innerHTML = '';
   for (const ch of story.chips) {
@@ -1428,6 +1601,7 @@ function renderStackFrames(prev, curr, animateTransitions = false) {
       renderDebugCodeView(curr);
       els.stackContainer.querySelectorAll('.frame-card').forEach((el) => el.classList.remove('inspected-frame'));
       if (!isTop) card.classList.add('inspected-frame');
+      renderBottomDock(prev, curr);
     });
 
     const header = document.createElement('div');
@@ -1464,7 +1638,7 @@ function renderStackFrames(prev, curr, animateTransitions = false) {
   els.stackContainer.appendChild(frag);
 }
 
-const OBJECT_PALETTE = ['#0284c7', '#059669', '#d97706', '#e11d48', '#7c3aed', '#0d9488'];
+const OBJECT_PALETTE = ['#ff5a1f', '#059669', '#d97706', '#e11d48', '#0284c7', '#0d9488'];
 
 function getObjectColorInfo(id) {
   const key = String(id);
@@ -1623,7 +1797,6 @@ function renderBinarySearch(prev, curr) {
   let ctx = extractBinarySearchContext(curr);
   let returnedResult = null;
 
-  // Keep showing the final state briefly on the exact step when binarySearch returns to caller
   if (!ctx && prev && curr.returned?.length) {
     const prevCtx = extractBinarySearchContext(prev);
     const ret = curr.returned.find((r) => !r.isVoid);
@@ -1634,33 +1807,20 @@ function renderBinarySearch(prev, curr) {
   }
 
   if (!ctx) {
-    els.bsearchContainer.innerHTML = '';
+    els.bsearchHero.innerHTML = '';
     return null;
   }
 
-  const prevCtx = prev ? extractBinarySearchContext(prev) : null;
-  els.bsearchTargetBadge.textContent = ctx.targetDisplay !== null
-    ? `target = ${ctx.targetDisplay}`
-    : `${ctx.arrName}[0..${ctx.elements.length - 1}]`;
-
-  const cInfo = getObjectColorInfo(ctx.arrId);
-  const card = document.createElement('div');
-  card.className = 'bsearch-card';
-  card.dataset.heapId = ctx.arrId;
-  card.style.setProperty('--obj-color', cInfo.color);
-  card.addEventListener('mouseenter', () => highlightHeapTarget(ctx.arrId, true));
-  card.addEventListener('mouseleave', () => highlightHeapTarget(ctx.arrId, false));
-
-  const track = document.createElement('div');
-  track.className = 'bsearch-track';
-
   const len = ctx.elements.length;
   const emptyWindow = ctx.low > ctx.high;
+  const activeMid = (ctx.mid !== null && ctx.mid >= ctx.low && ctx.mid <= ctx.high && ctx.mid >= 0 && ctx.mid < len) || (returnedResult !== null && ctx.mid !== null && ctx.mid >= 0 && ctx.mid < len)
+    ? ctx.mid
+    : null;
   let midComp = null;
   let isMatch = false;
 
-  if (ctx.mid !== null && ctx.mid >= 0 && ctx.mid < len) {
-    midComp = parseComparableVal(ctx.elements[ctx.mid]);
+  if (activeMid !== null) {
+    midComp = parseComparableVal(ctx.elements[activeMid]);
     if (ctx.targetComp !== null && midComp === ctx.targetComp) {
       isMatch = true;
     }
@@ -1669,96 +1829,136 @@ function renderBinarySearch(prev, curr) {
     isMatch = true;
   }
 
-  for (let i = 0; i < len; i++) {
-    const slot = document.createElement('div');
-    slot.className = 'bsearch-slot';
+  els.bsearchHero.innerHTML = '';
 
-    const ptrs = document.createElement('div');
-    ptrs.className = 'bsearch-ptrs';
-    if (i === ctx.low) {
-      const p = document.createElement('span');
-      p.className = 'bsearch-ptr ptr-l';
-      p.textContent = 'L';
-      p.title = `${ctx.lowName} = ${ctx.low}`;
-      ptrs.appendChild(p);
-    }
-    if (i === ctx.mid) {
-      const p = document.createElement('span');
-      p.className = 'bsearch-ptr ptr-m';
-      p.textContent = 'M';
-      p.title = `${ctx.midName} = ${ctx.mid}`;
-      ptrs.appendChild(p);
-    }
-    if (i === ctx.high) {
-      const p = document.createElement('span');
-      p.className = 'bsearch-ptr ptr-r';
-      p.textContent = 'R';
-      p.title = `${ctx.highName} = ${ctx.high}`;
-      ptrs.appendChild(p);
-    }
-    slot.appendChild(ptrs);
+  // Floating mid pill above the active midpoint
+  if (activeMid !== null) {
+    const midBanner = document.createElement('div');
+    midBanner.className = 'bsearch-mid-banner';
+    const midDisp = formatValueShort(ctx.elements[activeMid]);
+    midBanner.innerHTML = `
+      <span class="bsearch-mid-pill">${escapeHtml(ctx.midName)} = ${activeMid} → ${escapeHtml(midDisp)}</span>
+      <span class="bsearch-mid-arrow" aria-hidden="true">↓</span>
+    `;
+    els.bsearchHero.appendChild(midBanner);
+  }
+
+  // Row: "arr =" + Tiles with top indices and bottom left/right pointer tags
+  const rowWrap = document.createElement('div');
+  rowWrap.className = 'bsearch-row-wrap';
+
+  const arrLabel = document.createElement('div');
+  arrLabel.className = 'bsearch-arr-label';
+  arrLabel.textContent = `${ctx.arrName} =`;
+  rowWrap.appendChild(arrLabel);
+
+  const cellsRow = document.createElement('div');
+  cellsRow.className = 'bsearch-cells-row';
+
+  for (let i = 0; i < len; i++) {
+    const col = document.createElement('div');
+    col.className = 'bsearch-col';
+
+    const topIdx = document.createElement('div');
+    topIdx.className = 'bsearch-top-idx';
+    topIdx.textContent = String(i);
+    col.appendChild(topIdx);
 
     const inRange = i >= ctx.low && i <= ctx.high;
-    const wasInRange = prevCtx ? (i >= prevCtx.low && i <= prevCtx.high) : true;
-    const newlyEliminated = !inRange && wasInRange && prevCtx !== null;
-
-    const cell = document.createElement('div');
-    let cls = 'bsearch-cell';
-    if ((isMatch && i === ctx.mid) || (returnedResult === i)) {
+    const tile = document.createElement('div');
+    let cls = 'bsearch-tile';
+    if ((isMatch && i === activeMid) || (returnedResult === i)) {
       cls += ' is-found';
-    } else if (i === ctx.mid && inRange) {
+    } else if (i === activeMid && inRange) {
       cls += ' is-mid';
     } else if (inRange) {
       cls += ' is-active-range';
     } else {
       cls += ' is-eliminated';
-      if (newlyEliminated) cls += ' is-newly-eliminated';
     }
-    cell.className = cls;
+    tile.className = cls;
+    tile.textContent = formatValueShort(ctx.elements[i]);
+    col.appendChild(tile);
 
-    const idxSpan = document.createElement('span');
-    idxSpan.className = 'bsearch-idx';
-    idxSpan.textContent = `[${i}]`;
-    cell.appendChild(idxSpan);
-
-    const valSpan = document.createElement('span');
-    valSpan.className = 'bsearch-val';
-    valSpan.textContent = formatValueShort(ctx.elements[i]);
-    cell.appendChild(valSpan);
-
-    slot.appendChild(cell);
-    track.appendChild(slot);
+    const ptrs = document.createElement('div');
+    ptrs.className = 'bsearch-bottom-ptrs';
+    if (i === ctx.low) {
+      const lTag = document.createElement('span');
+      lTag.className = 'ptr-tag is-left';
+      lTag.textContent = `↑ ${ctx.lowName} = ${ctx.low}`;
+      ptrs.appendChild(lTag);
+    }
+    if (i === ctx.high) {
+      const rTag = document.createElement('span');
+      rTag.className = 'ptr-tag is-right';
+      rTag.textContent = `↑ ${ctx.highName} = ${ctx.high}`;
+      ptrs.appendChild(rTag);
+    }
+    col.appendChild(ptrs);
+    cellsRow.appendChild(col);
   }
-  card.appendChild(track);
 
-  const status = document.createElement('div');
-  status.className = 'bsearch-status' + (isMatch ? ' is-found' : (emptyWindow ? ' is-miss' : ''));
+  rowWrap.appendChild(cellsRow);
+  els.bsearchHero.appendChild(rowWrap);
+
+  // Comparison Bubble + Update Outcome Pill
+  const cmpBox = document.createElement('div');
+  cmpBox.className = 'bsearch-compare-box';
+
   if (returnedResult !== null && Number.isFinite(returnedResult)) {
-    status.innerHTML = returnedResult >= 0
-      ? `<strong>Found!</strong> Returned index <code>${returnedResult}</code>.`
-      : `<strong>Not found.</strong> Returned <code>${returnedResult}</code> because the search window became empty.`;
+    const outPill = document.createElement('div');
+    outPill.className = `bsearch-outcome-pill${returnedResult < 0 ? ' is-miss' : ''}`;
+    outPill.textContent = returnedResult >= 0
+      ? `Found! Returned index ${returnedResult}`
+      : `Not found — returned -1 (empty window)`;
+    cmpBox.appendChild(outPill);
   } else if (emptyWindow) {
-    status.innerHTML = `<strong>Empty window</strong> (<code>${escapeHtml(ctx.lowName)}=${ctx.low} &gt; ${escapeHtml(ctx.highName)}=${ctx.high}</code>) — target is not in the array.`;
-  } else if (ctx.mid !== null && ctx.mid >= 0 && ctx.mid < len) {
-    const midDisp = formatValueShort(ctx.elements[ctx.mid]);
+    const outPill = document.createElement('div');
+    outPill.className = 'bsearch-outcome-pill is-miss';
+    outPill.textContent = `Window empty (${ctx.lowName}=${ctx.low} > ${ctx.highName}=${ctx.high}) → target not found`;
+    cmpBox.appendChild(outPill);
+  } else if (activeMid !== null) {
+    const midDisp = formatValueShort(ctx.elements[activeMid]);
+    if (ctx.targetDisplay !== null) {
+      const cmpPill = document.createElement('div');
+      cmpPill.className = 'bsearch-cmp-pill';
+      if (isMatch) {
+        cmpPill.textContent = `${midDisp} == ${ctx.targetDisplay} ?`;
+      } else if (typeof midComp === 'number' && typeof ctx.targetComp === 'number') {
+        cmpPill.textContent = midComp < ctx.targetComp
+          ? `${midDisp} < ${ctx.targetDisplay} ?`
+          : `${midDisp} > ${ctx.targetDisplay} ?`;
+      } else {
+        cmpPill.textContent = `Compare ${midDisp} with ${ctx.targetDisplay}`;
+      }
+      cmpBox.appendChild(cmpPill);
+    }
+
+    const outPill = document.createElement('div');
     if (isMatch) {
-      status.innerHTML = `<strong>Match!</strong> Middle <code>[${ctx.mid}] = ${escapeHtml(midDisp)}</code> equals target <code>${escapeHtml(ctx.targetDisplay)}</code>.`;
+      outPill.className = 'bsearch-outcome-pill';
+      outPill.textContent = `Yes → Match found at index ${activeMid}!`;
     } else if (ctx.targetComp !== null && typeof midComp === 'number' && typeof ctx.targetComp === 'number') {
       if (midComp < ctx.targetComp) {
-        status.innerHTML = `Middle <code>[${ctx.mid}] = ${escapeHtml(midDisp)}</code> &lt; target <code>${escapeHtml(ctx.targetDisplay)}</code> → throw away left side, keep <code>[${ctx.mid + 1}..${ctx.high}]</code>.`;
+        outPill.className = 'bsearch-outcome-pill';
+        outPill.textContent = `Yes → Update ${ctx.lowName} = ${ctx.midName} + 1 = ${activeMid + 1}`;
       } else {
-        status.innerHTML = `Middle <code>[${ctx.mid}] = ${escapeHtml(midDisp)}</code> &gt; target <code>${escapeHtml(ctx.targetDisplay)}</code> → throw away right side, keep <code>[${ctx.low}..${ctx.mid - 1}]</code>.`;
+        outPill.className = 'bsearch-outcome-pill is-right';
+        outPill.textContent = `Search left half → Update ${ctx.highName} = ${ctx.midName} - 1 = ${activeMid - 1}`;
       }
     } else {
-      status.innerHTML = `Checking middle <code>[${ctx.mid}] = ${escapeHtml(midDisp)}</code> inside window <code>[${ctx.low}..${ctx.high}]</code>.`;
+      outPill.className = 'bsearch-outcome-pill';
+      outPill.textContent = `Checking window [${ctx.low}..${ctx.high}]`;
     }
+    cmpBox.appendChild(outPill);
   } else {
-    status.innerHTML = `Search window: <code>[${ctx.low}..${ctx.high}]</code> (${ctx.high - ctx.low + 1} items left to check).`;
+    const outPill = document.createElement('div');
+    outPill.className = 'bsearch-outcome-pill';
+    outPill.textContent = `Active search window: [${ctx.low}..${ctx.high}]`;
+    cmpBox.appendChild(outPill);
   }
-  card.appendChild(status);
 
-  els.bsearchContainer.innerHTML = '';
-  els.bsearchContainer.appendChild(card);
+  els.bsearchHero.appendChild(cmpBox);
   return ctx.arrId;
 }
 
@@ -2159,6 +2359,11 @@ function highlightHeapTarget(id, active) {
 
 // Clean SVG Bezier arrows routed through dedicated middle/right gutters so they never overlap text
 function drawReferenceArrows(animateNew = false) {
+  const wrap = els.memoryZoomWrap || els.memoryStage;
+  const z = state.panelZoom.stage || 1;
+  const wrapRect = wrap.getBoundingClientRect();
+  if (wrapRect.width === 0 || wrapRect.height === 0) return;
+
   const svg = els.arrowLayer;
   const existingNew = new Set();
   if (!animateNew) {
@@ -2168,18 +2373,15 @@ function drawReferenceArrows(animateNew = false) {
   }
   svg.querySelectorAll('path').forEach((p) => p.remove());
 
-  const stageRect = els.memoryStage.getBoundingClientRect();
-  svg.setAttribute('width', els.memoryStage.scrollWidth);
-  svg.setAttribute('height', els.memoryStage.scrollHeight);
+  svg.setAttribute('width', wrap.offsetWidth);
+  svg.setAttribute('height', wrap.offsetHeight);
 
   const stackColEl = els.memoryStage.querySelector('.stack-column');
   const stackColRight = stackColEl
-    ? stackColEl.getBoundingClientRect().right - stageRect.left + els.memoryStage.scrollLeft
+    ? (stackColEl.getBoundingClientRect().right - wrapRect.left) / z
     : 0;
 
   const sources = els.memoryStage.querySelectorAll('[data-ref-target]');
-  const scrollTop = els.memoryStage.scrollTop;
-  const scrollLeft = els.memoryStage.scrollLeft;
 
   let stackArrowIdx = 0;
   let heapArrowIdx = 0;
@@ -2201,10 +2403,10 @@ function drawReferenceArrows(animateNew = false) {
     let d;
     if (fromHeap) {
       // Route along dedicated right gutter with per-object lane separation
-      const x1 = sRect.right - stageRect.left + scrollLeft + 4;
-      const y1 = sRect.top + sRect.height / 2 - stageRect.top + scrollTop;
-      const x2 = tRect.right - stageRect.left + scrollLeft + 2;
-      const y2 = tRect.top + 16 - stageRect.top + scrollTop;
+      const x1 = (sRect.right - wrapRect.left) / z + 4;
+      const y1 = (sRect.top + sRect.height / 2 - wrapRect.top) / z;
+      const x2 = (tRect.right - wrapRect.left) / z + 2;
+      const y2 = (tRect.top - wrapRect.top) / z + 16;
       const laneOffset = 12 + (heapArrowIdx % 5) * 6;
       const arcX = Math.max(x1, x2) + laneOffset;
       d = `M ${x1} ${y1} C ${arcX} ${y1}, ${arcX} ${y2}, ${x2} ${y2}`;
@@ -2213,10 +2415,10 @@ function drawReferenceArrows(animateNew = false) {
       // Exit from the right edge of the var-box, travel through the open 44px middle channel
       const varBox = srcEl.closest('.var-box') || srcEl;
       const vRect = varBox.getBoundingClientRect();
-      const x1 = Math.max(vRect.right, sRect.right) - stageRect.left + scrollLeft + 2;
-      const y1 = vRect.top + vRect.height / 2 - stageRect.top + scrollTop;
-      const x2 = tRect.left - stageRect.left + scrollLeft - 2;
-      const y2 = tRect.top + 16 + (stackArrowIdx % 4) * 6 - stageRect.top + scrollTop;
+      const x1 = (Math.max(vRect.right, sRect.right) - wrapRect.left) / z + 2;
+      const y1 = (vRect.top + vRect.height / 2 - wrapRect.top) / z;
+      const x2 = (tRect.left - wrapRect.left) / z - 2;
+      const y2 = (tRect.top - wrapRect.top) / z + 16 + (stackArrowIdx % 4) * 6;
       const channelMid = Math.max(x1 + 10, stackColRight + 10 + (cInfo.palIdx % 4) * 7);
       d = `M ${x1} ${y1} C ${channelMid} ${y1}, ${x2 - 20} ${y2}, ${x2} ${y2}`;
       stackArrowIdx++;
@@ -2234,6 +2436,229 @@ function drawReferenceArrows(animateNew = false) {
 
   if (animateNew) {
     state.prevRefKeys = nextRefKeys;
+  }
+}
+
+function renderStackDetailView(prev, curr) {
+  els.stackDetailView.innerHTML = '';
+  const frames = curr.frames || [];
+  if (frames.length === 0) {
+    els.stackDetailView.innerHTML = '<div class="empty-hint">No active stack frames.</div>';
+    return;
+  }
+  for (let i = frames.length - 1; i >= 0; i--) {
+    const f = frames[i];
+    const isTop = i === frames.length - 1;
+    if (f.isUser === false) {
+      const bridge = document.createElement('div');
+      bridge.className = 'bridge-frame';
+      bridge.textContent = `via ${formatMethodLabel(f)}`;
+      els.stackDetailView.appendChild(bridge);
+      continue;
+    }
+    const card = document.createElement('div');
+    card.className = `frame-card ${isTop ? 'active-frame' : 'inactive-frame'}${state.inspectedFrameIdx === i ? ' inspected-frame' : ''}`;
+    card.title = isTop ? 'Currently running frame' : 'Click to inspect caller line & variables';
+    card.innerHTML = `
+      <div class="frame-header">
+        <span class="frame-title">${escapeHtml(formatMethodLabel(f))}</span>
+        <span class="frame-loc">${escapeHtml(f.file || '')}:${f.line} • ${isTop ? 'Active' : 'Waiting'}</span>
+      </div>
+    `;
+    card.addEventListener('click', () => {
+      state.inspectedFrameIdx = isTop ? null : i;
+      const mf = findMatchingFile(f.file, f.file);
+      if (mf && mf !== state.activeFile) {
+        state.activeFile = mf;
+        renderFileTabs();
+      }
+      renderDebugCodeView(curr);
+      renderStackDetailView(prev, curr);
+      renderBottomDock(prev, curr);
+    });
+    const grid = document.createElement('div');
+    grid.className = 'vars-grid';
+    const locals = (f.locals || []).filter((lv) => !(lv.name === 'args' && lv.value?.kind === 'ref' && curr.heap?.[lv.value.id]?.length === 0));
+    for (const lv of locals) {
+      grid.appendChild(createVarBox(lv, null));
+    }
+    card.appendChild(grid);
+    els.stackDetailView.appendChild(card);
+  }
+}
+
+function renderBottomDock(prev, curr) {
+  renderConsoleOutput();
+
+  // 1. Call Stack Dock Card
+  const frames = curr.frames || [];
+  const userFrames = frames.map((f, idx) => ({ f, idx })).filter(({ f }) => f.isUser !== false);
+  els.dockStackBadge.textContent = String(userFrames.length);
+  els.dockStackList.innerHTML = '';
+
+  if (userFrames.length === 0) {
+    els.dockStackList.innerHTML = '<span class="dock-placeholder">No active stack frames.</span>';
+  } else {
+    for (let k = userFrames.length - 1; k >= 0; k--) {
+      const { f, idx } = userFrames[k];
+      const isTop = idx === frames.length - 1;
+      const isInspected = state.inspectedFrameIdx === idx;
+
+      const row = document.createElement('div');
+      row.className = `dock-stack-row${isTop ? ' is-active' : ''}${isInspected ? ' is-inspected' : ''}`;
+      row.title = isTop ? 'Currently running method' : 'Click to inspect caller line & variables';
+      row.innerHTML = `
+        <span class="dock-stack-name"><span class="dock-stack-dot"></span>${escapeHtml(formatMethodLabel(f))}</span>
+        <span class="dock-stack-loc">${escapeHtml(f.file || '')}:${f.line}</span>
+      `;
+      row.addEventListener('click', () => {
+        state.inspectedFrameIdx = isTop ? null : idx;
+        const mf = findMatchingFile(f.file, f.file);
+        if (mf && mf !== state.activeFile) {
+          state.activeFile = mf;
+          renderFileTabs();
+        }
+        renderDebugCodeView(curr);
+        renderBottomDock(prev, curr);
+      });
+      els.dockStackList.appendChild(row);
+    }
+  }
+
+  // 2. Variables Table Dock Card (shows inspected frame or top user frame)
+  const targetIdx = state.inspectedFrameIdx !== null
+    ? state.inspectedFrameIdx
+    : (userFrames.length > 0 ? userFrames[userFrames.length - 1].idx : -1);
+  const activeFrame = targetIdx >= 0 ? frames[targetIdx] : null;
+  els.dockVarsFrame.textContent = activeFrame ? formatMethodLabel(activeFrame) : 'Active Frame';
+
+  if (!activeFrame) {
+    els.dockVarsWrap.innerHTML = '<span class="dock-placeholder">No variables in scope.</span>';
+    return;
+  }
+
+  const locals = (activeFrame.locals || []).filter(
+    (lv) => !(lv.name === 'args' && lv.value?.kind === 'ref' && curr.heap?.[lv.value.id]?.length === 0)
+  );
+  if (locals.length === 0) {
+    els.dockVarsWrap.innerHTML = '<span class="dock-placeholder">No local variables declared in this frame yet.</span>';
+    return;
+  }
+
+  const prevFrames = prev?.frames || [];
+  const prevSameFrame = prevFrames[targetIdx]?.method === activeFrame.method ? prevFrames[targetIdx] : null;
+  const prevMap = prevSameFrame ? new Map(prevSameFrame.locals.map((l) => [l.name, l.value])) : new Map();
+
+  const table = document.createElement('table');
+  table.className = 'vars-table';
+  table.innerHTML = '<thead><tr><th>Variable</th><th>Value</th><th>Type</th></tr></thead>';
+  const tbody = document.createElement('tbody');
+
+  for (const lv of locals) {
+    const oldVal = prevMap.get(lv.name);
+    const changed = oldVal && valueSignature(oldVal) !== valueSignature(lv.value);
+    const tr = document.createElement('tr');
+    if (changed) tr.className = 'is-changed';
+
+    const nameTd = document.createElement('td');
+    nameTd.className = 'var-tbl-name';
+    nameTd.textContent = lv.name;
+
+    const valTd = document.createElement('td');
+    valTd.textContent = formatDockValue(lv.value, curr.heap);
+    if (lv.value?.kind === 'ref') {
+      const refId = lv.value.id;
+      const cInfo = getObjectColorInfo(refId);
+      valTd.style.color = cInfo.color;
+      valTd.style.fontWeight = '700';
+      valTd.addEventListener('mouseenter', () => highlightHeapTarget(refId, true));
+      valTd.addEventListener('mouseleave', () => highlightHeapTarget(refId, false));
+    }
+    if (changed) {
+      const wasSpan = document.createElement('span');
+      wasSpan.className = 'var-tbl-was';
+      wasSpan.textContent = `(was ${formatValueShort(oldVal)})`;
+      valTd.appendChild(wasSpan);
+    }
+
+    const typeTd = document.createElement('td');
+    typeTd.className = 'var-tbl-type';
+    typeTd.textContent = lv.type;
+
+    tr.appendChild(nameTd);
+    tr.appendChild(valTd);
+    tr.appendChild(typeTd);
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  els.dockVarsWrap.innerHTML = '';
+  els.dockVarsWrap.appendChild(table);
+}
+
+function formatDockValue(v, heap) {
+  if (!v) return 'null';
+  if (v.kind === 'ref') {
+    const obj = heap?.[v.id];
+    if (obj && (obj.kind === 'array' || obj.kind === 'list') && Array.isArray(obj.elements)) {
+      const preview = obj.elements.slice(0, 12).map((el) => formatValueShort(el)).join(', ');
+      return `[${preview}${obj.elements.length > 12 || obj.truncated ? ', ...' : ''}]`;
+    }
+    return `${v.type}#${v.id}`;
+  }
+  return v.display ?? 'null';
+}
+
+function openSearchModal() {
+  els.searchModal.classList.remove('hidden');
+  els.searchModalInput.value = '';
+  renderSearchResults('');
+  setTimeout(() => els.searchModalInput.focus(), 10);
+}
+
+function renderSearchResults(query) {
+  const q = (query || '').trim().toLowerCase();
+  const items = [];
+  for (const ex of EXAMPLES) {
+    items.push({ kind: 'Example', title: ex.title, sub: ex.description, action: () => {
+      setWorkspaceMode('sandbox');
+      els.exampleSelect.value = ex.id;
+      loadExample(ex.id);
+    } });
+  }
+  for (const l of LESSONS) {
+    items.push({ kind: `Lesson ${l.number}`, title: l.title, sub: l.summary, action: () => {
+      setWorkspaceMode('lessons');
+      loadLesson(l.id);
+    } });
+  }
+  const concepts = [
+    { title: 'Call Stack & Frames', sub: 'How method calls push and pop frames' },
+    { title: 'Heap Memory & Objects', sub: 'Where arrays and new objects live (#id arrows)' },
+    { title: 'String Pool', sub: 'How Java reuses string literals cleanly' },
+    { title: 'Metaspace & Static', sub: 'Loaded classes and shared static fields' },
+  ];
+  for (const c of concepts) {
+    items.push({ kind: 'Concept', title: c.title, sub: c.sub, action: () => els.guideModal.classList.remove('hidden') });
+  }
+
+  const filtered = q
+    ? items.filter((it) => it.title.toLowerCase().includes(q) || it.sub.toLowerCase().includes(q) || it.kind.toLowerCase().includes(q))
+    : items.slice(0, 10);
+
+  els.searchResults.innerHTML = '';
+  for (const it of filtered) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'search-hit';
+    btn.innerHTML = `
+      <div><strong>${escapeHtml(it.title)}</strong><div style="font-size:11.5px;color:var(--text-muted)">${escapeHtml(it.sub)}</div></div>
+      <span class="search-hit-kind">${escapeHtml(it.kind)}</span>
+    `;
+    btn.addEventListener('click', () => {
+      els.searchModal.classList.add('hidden');
+      it.action();
+    });
+    els.searchResults.appendChild(btn);
   }
 }
 
@@ -2263,7 +2688,7 @@ function renderConsoleOutput() {
   if (!totalOut && !totalErr) {
     els.consoleStatus.textContent = '';
     els.copyOutputBtn.classList.add('hidden');
-    els.consoleOutput.innerHTML = '<span class="console-placeholder">No output yet at this step...</span>';
+    els.consoleOutput.innerHTML = '<span class="dock-placeholder">No output yet at this step...</span>';
     return;
   }
 
@@ -2306,6 +2731,80 @@ function escapeHtml(str) {
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
+}
+
+function applyAllPanelZooms() {
+  for (const panel of Object.keys(DEFAULT_PANEL_ZOOM)) {
+    applyPanelZoom(panel);
+  }
+}
+
+function applyPanelZoom(panel) {
+  const z = state.panelZoom[panel] || 1;
+  const zStr = String(z);
+  if (panel === 'code') {
+    els.editorContainer.style.zoom = zStr;
+    els.debugCodeView.style.zoom = zStr;
+  } else if (panel === 'stage') {
+    els.bsearchHero.style.zoom = zStr;
+    if (els.memoryZoomWrap) els.memoryZoomWrap.style.zoom = zStr;
+    els.stackDetailView.style.zoom = zStr;
+    els.explainDetailView.style.zoom = zStr;
+    requestAnimationFrame(() => drawReferenceArrows(false));
+  } else if (panel === 'console') {
+    els.consoleOutput.style.zoom = zStr;
+  } else if (panel === 'stack') {
+    els.dockStackList.style.zoom = zStr;
+  } else if (panel === 'variables') {
+    els.dockVarsWrap.style.zoom = zStr;
+  }
+
+  document.querySelectorAll(`.panel-zoom[data-panel="${panel}"] .pz-val`).forEach((btn) => {
+    btn.textContent = `${Math.round(z * 100)}%`;
+  });
+}
+
+function adjustPanelZoom(panel, stepDir) {
+  if (!panel || !(panel in DEFAULT_PANEL_ZOOM)) return;
+  let next = stepDir === 0
+    ? 1
+    : Math.round(((state.panelZoom[panel] || 1) + stepDir * 0.1) * 10) / 10;
+  next = Math.max(0.7, Math.min(1.6, next));
+  if (next === state.panelZoom[panel]) return;
+  state.panelZoom[panel] = next;
+  savePanelZoom(state.panelZoom);
+  applyPanelZoom(panel);
+}
+
+function bindPanelZoomControls() {
+  document.querySelectorAll('.panel-zoom button').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const wrap = btn.closest('.panel-zoom');
+      const panel = wrap?.dataset.panel;
+      const dir = Number(btn.dataset.dir || 0);
+      adjustPanelZoom(panel, dir);
+    });
+  });
+
+  // Intercept Ctrl/Cmd + Wheel (including trackpad pinch-zoom) inside each window independently
+  const wheelAccum = new Map();
+  document.querySelectorAll('[data-zoom-panel]').forEach((section) => {
+    const panel = section.dataset.panel || section.dataset.zoomPanel;
+    section.addEventListener('wheel', (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const prev = wheelAccum.get(panel) || 0;
+      const next = prev + e.deltaY;
+      if (Math.abs(next) >= 18) {
+        wheelAccum.set(panel, 0);
+        adjustPanelZoom(panel, next < 0 ? 1 : -1);
+      } else {
+        wheelAccum.set(panel, next);
+      }
+    }, { passive: false });
+  });
 }
 
 init();
